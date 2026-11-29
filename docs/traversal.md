@@ -124,6 +124,46 @@ flattens the recorded hits. It raises on incomplete traversal by default;
 `allow_incomplete=True` explicitly accepts just the partial point array.
 The existing `debug=True` path returns the internal buffers for diagnostics.
 
+## Curvature-weighted surface points
+
+To favor bends in a smooth implicit curve or surface, collect candidates with
+the strict sampler, then draw from the pool with replacement. For example, this
+ellipse has more curvature at the ends of its long axis.
+
+```python
+import jax.numpy as jnp
+import jax.random as jr
+
+from surfaceSampler.resampling import curvature_weights, resample_indices
+from surfaceSampler.sampler import SurfaceSampler
+from surfaces.implicit.lipschitz import lipschitzImplicit
+
+axes = jnp.array([0.8, 0.4])
+surface = lipschitzImplicit(fn=lambda a, x: jnp.linalg.norm(x / a) - 1,
+                            dim=2, level_set=0., lipschitz_bound=2.5)
+sampler = SurfaceSampler.from_surface(surface, max_step=2048, epsilon=0.001)
+cast_key, draw_key = jr.split(jr.key(42))
+box = jnp.ones(2)
+points = sampler.sample_surface_points(axes, cast_key, -box, box, num_rays=2048)
+weights = curvature_weights(surface, axes, points, length_scale=0.5)
+indices = resample_indices(draw_key, weights, num_points=1024)
+selected = points[indices]  # shape (1024, 2)
+```
+
+Each hit receives weight `1 + length_scale * C`. In 2D, `C` is absolute
+curvature. In 3D it is the square root of the sum of squared principal
+curvatures. The length scale uses world units. Zero gives uniform draws from
+the pool and skips differentiation. Positive scales require a twice-differentiable
+field with a nonzero gradient at each candidate. Autodiff may return finite
+values at a crease. The score describes the level set through the approximate
+hit, so the traversal tolerance matters.
+
+The ray budget controls coverage. The draw count controls output size and can
+exceed the number of hits. Reuse the indices to gather aligned attributes.
+When casting in batches, pool every hit before drawing. With
+`return_details=True`, check that every `samples.rays.complete` entry is true
+before including a batch. Increase the ray budget to cover missing features.
+
 ## Completion and limits
 
 `utils.types.Termination` distinguishes HIT, EXIT, MAX_STEPS, HIT_CAPACITY,
@@ -240,11 +280,11 @@ guarantee of low finite-difference bias for offsets close to `eps`.
 
 ## Validation
 
-Run the implicit geometry, camera, scattering, and walk-on-spheres tests from
+Run the sampling, implicit geometry, camera, scattering, and walk-on-spheres tests from
 the repository root.
 
 ```
-JAX_PLATFORMS=cpu python -m pytest tests/test_implicit_bugfixes.py tests/test_sphere_walker.py
+JAX_PLATFORMS=cpu python -m pytest tests/test_surface_resampling.py tests/test_implicit_bugfixes.py tests/test_sphere_walker.py
 ```
 
 Repeat with `JAX_ENABLE_X64=true` to check the same contracts in x64 mode.

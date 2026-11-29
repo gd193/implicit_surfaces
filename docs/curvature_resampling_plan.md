@@ -23,3 +23,23 @@ The traversal records approximate hits at finite tolerance. Curvature evaluated 
 - On a fixed pool with weights [0, 1, 3], verify the zero-weight index is absent and the last index occurs with frequency consistent with 0.75 over seeded draws. Check reproducibility, zero draws, an empty pool, all-zero mass, negative or nonfinite weights, and an undefined normal.
 - Cast rays through two disjoint circles of different radii fully inside the box. Under the target density each circle receives mass proportional to $2\pi(r+\ell)$. First compare uniform hit shares with the perimeter prediction. Then compare resampled shares with both the conditional weight sums and the analytic target. Use independent ray pools across seeds to estimate uncertainty because hits on one ray are correlated. Repeat at smaller hit tolerance to quantify traversal bias.
 - Run the documented example through the public entry point. Confirm the requested output shape, verify that incomplete traversal surfaces its existing error before resampling, and run the existing traversal checks. For an example-sized pool, record candidate count, distinct selected indices, and scoring time to show the cost and coverage of the chosen ray budget.
+
+## Implementation checks
+
+The Python example in `docs/traversal.md` produced 1,934 candidates from 2,048
+rays. Its 1,024 draws selected 783 distinct indices. On CPU, scoring the full
+pool took 1.5 ms after JAX compilation, timed through device synchronization.
+
+For two disjoint circles of radii 0.25 and 0.5 with a length scale of 0.5, the
+small circle's predicted shares are 33.33% of candidates and 42.86% of draws.
+Each row uses six independent pools (seeds 10–15), 2,048 rays per pool and
+8,192 draws per pool. The same seeds pair the tolerance runs. Uncertainties are
+one standard error across pools, in percentage points.
+
+| Hit tolerance | Candidate share | Conditional share from weights | Draw share |
+| --- | ---: | ---: | ---: |
+| 0.001 | 33.56% ± 0.29 | 43.10% ± 0.32 | 43.10% ± 0.48 |
+| 0.00025 | 33.56% ± 0.30 | 43.10% ± 0.33 | 43.26% ± 0.46 |
+
+Tightening the hit tolerance by a factor of four changed the mean conditional
+share by less than 0.01 percentage points in this experiment.
