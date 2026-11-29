@@ -70,6 +70,18 @@ casts exactly R rays and saves all hits. With both options, R limits the
 search for N points. The default search budget is 100 rays per requested
 point, with a minimum budget of 2,048 rays. Use `--out` for a separate run directory.
 
+For curvature-weighted sampling, supply the ray count, output count, and a length scale in world units.
+
+```sh
+python -m examples.sampling.d3 --rays 2048 --points 1024 --curvature-length-scale 0.5
+```
+
+Both dimensions support this option. The sampler collects all hits from the requested rays,
+then draws with replacement from the full pool with weight `1 + L * C`. Here `C` is
+absolute curvature in 2D and the root sum of squared principal curvatures in 3D.
+Use a smooth, regular implicit field for positive scales. A scale of zero gives
+uniform draws from the same pool. Increasing the ray count improves coverage.
+
 Both commands accept `--surface` and `--surface-kwargs`. The sampler uses the surface's
 `ray_step` query. For example, sample a translated circle in a custom box:
 

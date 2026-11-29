@@ -8,6 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 from examples.visualization import plotter, xy_view
 
+from surfaceSampler.resampling import curvature_weights, resample_indices
 from surfaceSampler.sampler import SurfaceSampler
 from utils.factories import add_factory, check_surface, factory_value, geometry_name
 from utils.types import Termination
@@ -18,6 +19,8 @@ def run(dim, preset, default_surface):
     add_factory(parser, "surface")
     parser.add_argument("--points", type=int, help="number of sampled points (default: 10000 unless --rays is given)")
     parser.add_argument("--rays", type=int, help="ray count, or maximum rays when used with --points")
+    parser.add_argument("--curvature-length-scale", type=float, metavar="L",
+                        help="cast all --rays, then draw --points with replacement using curvature scale L in world units")
     parser.add_argument("--lower", type=float, nargs=dim, default=[-1.] * dim)
     parser.add_argument("--upper", type=float, nargs=dim, default=[1.] * dim)
     parser.add_argument("--seed", type=int, default=0)
@@ -28,6 +31,12 @@ def run(dim, preset, default_surface):
                         help="minimum advance in world units inside the hit band (default: epsilon / surface Lipschitz bound)")
     parser.add_argument("--out", type=Path, help="output directory for points.npy and points.png")
     args = parser.parse_args()
+    resampling = args.curvature_length_scale is not None
+    if resampling:
+        if args.rays is None or args.points is None:
+            parser.error("--curvature-length-scale requires both --rays and --points")
+        if not math.isfinite(args.curvature_length_scale) or args.curvature_length_scale < 0:
+            parser.error("--curvature-length-scale must be finite and nonnegative")
     if args.points is None and args.rays is None:
         args.points = 10_000
     if args.points is not None and args.points < 1:
@@ -51,7 +60,11 @@ def run(dim, preset, default_surface):
     upper = jnp.asarray(args.upper, dtype=jnp.float32)
     # Bound the search even when the box contains no surface.
     ray_budget = args.rays or max(2048, 100 * args.points)
+    # Only direct collection can stop or trim a batch once it has enough hits.
+    target_hits = None if resampling else args.points
     batch_size = min(args.points, 10_000) if args.points else ray_budget
+    if resampling:
+        batch_size = min(ray_budget, 10_000)
     key = jax.random.key(args.seed)
     selection_rng = np.random.default_rng(int(args.seed) % (1 << 64))
     batches = []
@@ -70,18 +83,27 @@ def run(dim, preset, default_surface):
 
         batch = np.asarray(samples.points)
         rays_cast += num_rays
-        if args.points and len(batch) > args.points - count:
-            indices = selection_rng.choice(len(batch), size=args.points - count, replace=False)
+        if target_hits and len(batch) > target_hits - count:
+            indices = selection_rng.choice(len(batch), size=target_hits - count, replace=False)
             batch = batch[indices]
         batches.append(batch)
         count += len(batch)
-        if count == args.points:
+        if count == target_hits:
             break
 
-    if args.points and count < args.points:
+    if target_hits and count < target_hits:
         parser.exit(1, f"Collected {count} of {args.points} points from {rays_cast} rays. "
                        "Check the sampling box or increase --rays.\n")
     points = np.concatenate(batches)
+    if resampling:
+        if count == 0:
+            parser.exit(1, f"No candidate hits from {rays_cast} rays. Check the sampling box or increase --rays.\n")
+        try:
+            weights = curvature_weights(surface, params, points, args.curvature_length_scale)
+        except ValueError as exc:
+            parser.exit(1, f"Cannot resample surface hits: {exc}\n")
+        indices = resample_indices(key, weights, args.points)
+        points = points[np.asarray(indices)]
     out = args.out or Path("outputs/sampling") / f"d{dim}" / geometry_name(args, "surface", preset)
     out.mkdir(parents=True, exist_ok=True)
     np.save(out / "points.npy", points)
