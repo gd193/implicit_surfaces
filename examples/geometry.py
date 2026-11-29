@@ -5,7 +5,7 @@ import numpy as np
 import jax.numpy as jnp
 
 from surfaces.implicit.lipschitz import lipschitzImplicit, sdfImplicit
-from surfaces.implicit.primitives import bbox_sdf, smooth_union, sphere_sdf, torus_sdf
+from surfaces.implicit.primitives import bbox_sdf, capsule_sdf, smooth_union, sphere_sdf, torus_sdf
 from utils.factories import resolve
 
 
@@ -23,6 +23,18 @@ def field_surface(field, surface_type, dim, params=None, **options):
 def sphere(dim, radius, center=None):
     center = jnp.zeros(dim) if center is None else jnp.asarray(center)
     return sdfImplicit(fn=sphere_sdf, dim=dim), dict(center=center, radius=radius)
+
+
+def primitive(name, dim, scale):
+    if name == "ball":
+        return sphere(dim, scale)
+    if name == "box":
+        half = jnp.full(dim, .8 * scale)
+        return sdfImplicit(fn=bbox_sdf, dim=dim), dict(min_corner=-half, max_corner=half)
+    if name != "capsule":
+        raise ValueError(f"Unknown primitive {name!r}")
+    endpoint = jnp.array([.72, .25, .2][:dim]) * scale
+    return sdfImplicit(fn=capsule_sdf, dim=dim), dict(a=-endpoint, b=endpoint, radius=.42 * scale)
 
 
 def torus(major=.6, minor=.3):

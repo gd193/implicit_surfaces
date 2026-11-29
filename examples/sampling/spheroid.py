@@ -4,12 +4,12 @@ from pathlib import Path
 
 import jax.numpy as jnp
 import jax.random as jr
-import matplotlib.pyplot as plt
 import numpy as np
 import pyvista as pv
-from matplotlib.lines import Line2D
 
-from examples.visualization import INK, MUTED, RULE, plotter
+from examples.figure import Figure
+from examples.visualization import INK, MUTED
+from examples.vtk_scene import Scene
 from surfaceSampler.resampling import curvature_weights, resample_indices
 from surfaceSampler.sampler import SurfaceSampler
 from surfaces.implicit.lipschitz import lipschitzImplicit
@@ -45,73 +45,78 @@ def draw_surface(plot, points, axes):
 
 
 def set_view(plot, camera, scale, roll=0):
-    plot.camera_position = camera
-    plot.enable_parallel_projection()
+    plot.set_camera(*camera)
+    plot.camera.ParallelProjectionOn()
     plot.camera.roll += roll
     plot.camera.parallel_scale = scale
-    plot.reset_camera_clipping_range()
-    plot.render()
+    plot.renderer.ResetCameraClippingRange()
 
 
 def render_figure(path, draws, axes, pool_size):
-    fig = plt.figure(figsize=(10, 7.3), facecolor="white")
-    def label(x, y, value, size, **style):
-        fig.text(x, y, value, fontsize=size, va="center", color=style.pop("color", INK),
-                 **style)
-
-    def rule(y):
-        fig.add_artist(Line2D([.055, .945], [y, y], transform=fig.transFigure,
-                              color=RULE, linewidth=.8))
-
-    label(.055, .952, "Curvature-weighted surface sampling", 26, family="STIXGeneral")
-    label(.055, .902, f"Prolate spheroid   /   {len(draws[0]):,} draws per method from {pool_size:,} shared ray hits",
-          10.5, color=MUTED)
-    rule(.871)
+    fig = Figure(1000, 730)
+    fig.text(55, 58, "Curvature-weighted surface sampling", 36, serif=True)
+    fig.text(55, 89, f"Prolate spheroid   /   {len(draws[0]):,} draws per method from {pool_size:,} shared ray hits",
+             15, color=MUTED)
+    fig.line(55, 106, 945, 106)
     for col, (title, points) in enumerate(zip(TITLES, draws)):
-        x = .055 + col * .465
-        label(x, .833, title, 15, weight="semibold")
-        with plotter(size=(1200, 760)) as plot:
-            plot.enable_anti_aliasing("ssaa")
+        x = 55 + col * 465
+        fig.text(x, 144, title, 22, bold=True)
+        with Scene(size=(1200, 760)) as plot:
             draw_surface(plot, points, axes)
             set_view(plot, OBLIQUE, .48, 35)
-            ax = fig.add_axes([x, .425, .427, .382])
-            ax.imshow(plot.screenshot(return_img=True))
-            ax.set_axis_off()
-
+            fig.image(plot.screenshot(), x, 149, 430, 272)
             set_view(plot, END_ON, .225)
-            ax = fig.add_axes([x-.003, .111, .172, .245])
-            # A square crop of the same camera isolates the axial view.
-            im = plot.screenshot(return_img=True)
+            im = plot.screenshot()
             margin = (im.shape[1] - im.shape[0]) // 2
-            ax.imshow(im[:, margin:margin + im.shape[0]])
-            ax.set_axis_off()
+            fig.image(im[:, margin:margin + im.shape[0]], x, 478, 175, 175)
         caps = np.abs(points[:, 0]) >= CAP * axes[0]
-        label(x+.184, .274, f"{caps.mean():.1%}", 24, family="STIXGeneral", color=COPPER)
-        label(x+.184, .225, "of draws in both caps", 10.3)
-        label(x+.184, .188, f"{caps.sum():,} of {len(caps):,} draws", 9.4, color=MUTED)
-    rule(.416)
-    label(.055, .376, "View along the long axis", 12, weight="semibold")
-    rule(.103)
-    label(.055, .056, "Copper rings mark the outer 10% of each half-axis.", 10.2, color=MUTED)
-    label(.945, .056, rf"Weight   $\left(1 + {LENGTH_SCALE:g}\,\sqrt{{\kappa_1^2 + \kappa_2^2}}\right)^2$", 10.2,
-          color=MUTED, ha="right")
-    fig.savefig(path.with_suffix(".png"), dpi=200)
-    fig.savefig(path.with_suffix(".pdf"), dpi=200)
-    plt.close(fig)
+        fig.text(x+185, 553, f"{caps.mean():.1%}", 35, serif=True, color=COPPER)
+        fig.text(x+185, 580, "of draws in both caps", 15)
+        fig.text(x+185, 605, f"{caps.sum():,} of {len(caps):,} draws", 14, color=MUTED)
+    fig.line(55, 428, 945, 428)
+    fig.text(55, 467, "View along the long axis", 18, bold=True)
+    fig.line(55, 664, 945, 664)
+    fig.text(55, 702, "Copper rings mark the outer 10% of each half-axis.", 15, color=MUTED)
+    fig.text(945, 702, f"Weight   (1 + {LENGTH_SCALE:g} √(κ₁² + κ₂²))²", 15, align="end", color=MUTED)
+    fig.save(path)
+
+
+def scene_html(window):
+    import io
+    import json
+    from zipfile import ZIP_DEFLATED, ZipFile
+    from trame_vtk.modules.vtk.serializers import (
+        SynchronizationContext, extract_array_hash, initialize_serializers, reference_id, serialize,
+    )
+    from trame_vtk.tools.vtksz2html import write_html
+
+    initialize_serializers()
+    context = SynchronizationContext()
+    scene = serialize(None, window, reference_id(window), context, 1)
+    camera = window.GetRenderers().GetFirstRenderer().GetActiveCamera()
+    scene["extra"] = {"vtkRefId": reference_id(window), "camera": reference_id(camera),
+                      "centerOfRotation": camera.GetFocalPoint()}
+    hashes = {a["hash"]: dict(a, content=context.get_cached_data_array(a["hash"], False))
+              for a in extract_array_hash(scene)}
+    buf = io.BytesIO()
+    with ZipFile(buf, "w", ZIP_DEFLATED) as archive:
+        archive.writestr("index.json", json.dumps(dict(scene=scene, hashes=hashes)))
+    html = io.StringIO()
+    write_html(buf.getvalue(), html)
+    return html.getvalue()
 
 
 def export_scene(path, draws, axes):
-    with plotter(shape=(1, 2), size=(1200, 430)) as plot:
+    with Scene(shape=(1, 2), size=(1200, 430)) as plot:
         for index, points in enumerate(draws):
             plot.subplot(0, index)
             draw_surface(plot, points, axes)
-        plot.link_views()
-        # Set distance explicitly for the perspective camera in the web viewer.
-        plot.camera_position = OBLIQUE
-        plot.camera.position = np.asarray(OBLIQUE[0]) / 1.65
-        plot.camera.roll += 35
-        plot.reset_camera_clipping_range()
-        scene = escape(plot.export_html(None).getvalue(), quote=True)
+        for view in plot.views.values():
+            view.SetActiveCamera(plot.camera)
+        plot.set_camera(np.asarray(OBLIQUE[0]) / 1.65, *OBLIQUE[1:])
+        plot.camera.Roll(35)
+        plot.window.Render()
+        scene = escape(scene_html(plot.window), quote=True)
     path.write_text(f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width"><title>Spheroid sampling</title>
 <style>

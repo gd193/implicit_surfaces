@@ -180,6 +180,7 @@ def run(name, surface, geometry, psi_boundary, inflow, lo, hi, *, nx, ny, title,
     def render():
         from utils.video import video_writer
         from examples import visualization as vis
+        from examples.vtk_scene import Scene
         from scipy.ndimage import gaussian_filter
 
         data = load_volume(name)
@@ -194,7 +195,7 @@ def run(name, surface, geometry, psi_boundary, inflow, lo, hi, *, nx, ny, title,
         path = out_dir(name)
         edge = vis.contour(sdf, extent)
         height = 2 * (int(900 * (hi[1]-lo[1]) / (hi[0]-lo[0])) + 120)
-        with vis.plotter((2, 1), (1000, height)) as p:
+        with Scene((2, 1), (1000, height)) as p:
             arrays = []
             for row, (field, cmap, clim, label) in enumerate([
                 (omega, "RdBu_r", (-lim, lim), "vorticity"),
@@ -213,7 +214,6 @@ def run(name, surface, geometry, psi_boundary, inflow, lo, hi, *, nx, ny, title,
                         array[:] = np.where(mask, np.nan, field[i]).ravel()
                     p.add_text(f"{title}, {int(data['n_walks'])} walks/pt/step, t = {i * float(data['dt']):.2f}",
                                name="time", font_size=11, color="black")
-                    p.render()
                     still = path / "frame.png" if i == len(omega) * 2 // 3 else None
                     write_frame(p.screenshot(still))
         print(f"saved {path / 'frame.png'} and fluid.mp4 ({len(omega)} frames)")

@@ -19,7 +19,9 @@ write_obj("square.obj", square)
 
 OBJ export writes segments as lines and preserves polygon winding and arity.
 It embeds 2D positions at z=0. The extraction algorithms below operate on 3D
-fields and produce triangle meshes.
+fields and produce triangle meshes. The [depth-8 gallery](../README.md#mesh-extraction)
+also includes a planar quadtree example that uses marching squares and dual contouring
+to produce segment meshes.
 
 ## Adaptive marching cubes
 

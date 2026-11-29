@@ -19,8 +19,8 @@ def _fit_vertex(points, normals, lower, upper):
     matrix = normals[good] / lengths[good, None]
     rhs = np.einsum("ij,ij->i", matrix, points[good] - center)
     # Weak centering selects a stable position along unconstrained directions.
-    matrix = np.vstack((matrix, np.eye(3) * 1e-4))
-    rhs = np.r_[rhs, np.zeros(3)]
+    matrix = np.vstack((matrix, np.eye(points.shape[1]) * 1e-4))
+    rhs = np.r_[rhs, np.zeros(points.shape[1])]
     fixed = upper == lower
     offset = lower - center
     free = ~fixed
@@ -137,12 +137,7 @@ def _mesh_leaves(leaves, samples, contours, world):
     return unique, welded[inverse].astype(np.int32).reshape(-1, 3), invalid
 
 
-def make_dual_contouring(surface, bounds, *, tolerance, max_depth=8):
-    """Return extract(params) yielding an adaptive TriMesh and unresolved boxes.
-
-    Hermite normals use spatial_derivative when supplied and JAX autodiff
-    of signed_value otherwise. Tolerance and bounds are in world units.
-    """
+def _hermite_sampler(surface):
     derivative = getattr(surface, "spatial_derivative", None)
     if derivative is None:
         derivative = jax.grad(surface.signed_value, argnums=1)
@@ -165,7 +160,16 @@ def make_dual_contouring(surface, bounds, *, tolerance, max_depth=8):
         normal = derivative(params, point)
         return jnp.concatenate((point, normal))
 
-    evaluate = _batched(hermite, 2)
+    return _batched(hermite, 2)
+
+
+def make_dual_contouring(surface, bounds, *, tolerance, max_depth=8):
+    """Return extract(params) yielding an adaptive TriMesh and unresolved boxes.
+
+    Hermite normals use spatial_derivative when supplied and JAX autodiff
+    of signed_value otherwise. Tolerance and bounds are in world units.
+    """
+    evaluate = _hermite_sampler(surface)
 
     def sample_edges(params, endpoints, fractions):
         samples = evaluate(params, endpoints[:, 0], endpoints[:, 1]).astype(float)

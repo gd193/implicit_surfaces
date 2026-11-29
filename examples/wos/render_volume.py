@@ -1,4 +1,4 @@
-"""Render solved WoS volumes (from common.solve_grid) with PyVista.
+"""Render solved WoS volumes (from common.solve_grid) with VTK.
 
 Solving and rendering are separate: this module only reads
 outputs/renders/wos/<name>/volume.npz and writes next to it. Values are NaN outside the domain; for
@@ -21,9 +21,9 @@ import pyvista as pv
 from scipy import ndimage
 
 from utils.video import video_writer
+from examples.vtk_scene import Scene
 from examples.wos.common import ROOT, out_dir, volume_path
 
-pv.OFF_SCREEN = True
 HEAD = pv.Arrow(tip_length=0.28, tip_radius=0.07, shaft_radius=0.025)
 
 
@@ -65,14 +65,6 @@ def shell(grid):
 def inside_only(mesh):
     """Keep the part of a mesh inside the domain (sdf < 0)."""
     return mesh.clip_scalar(scalars="sdf", value=0., invert=True)
-
-
-def plotter(title, shape=(1, 1)):
-    p = pv.Plotter(off_screen=True, shape=shape, window_size=(900 * shape[1], 800 * shape[0]),
-                   border=False)
-    p.set_background("white")
-    p.add_text(title, font_size=10, color="black")
-    return p
 
 
 def _size(dataset):
@@ -203,7 +195,8 @@ def orbit(example, name, title, layer, *, normal, extent_points, static=None,
     # show only the ghost.
     lo_s, hi_s = float(np.quantile(depth, 0.1)), float(depth.max()) + margin
     folder = out_dir(example)
-    p = plotter(title)
+    p = Scene(size=(900, 800))
+    p.add_text(title, font_size=10, color="black")
     if static is not None:
         static(p)
     up = view_up
@@ -212,7 +205,7 @@ def orbit(example, name, title, layer, *, normal, extent_points, static=None,
         if on_frame is not None:
             on_frame(still_t)
         actors = layer(p, normal, np.zeros(3) if sweeps else hi_s * normal)
-        p.camera_position = [tuple(camera), (0., 0., 0.), up]
+        p.set_camera(tuple(camera), (0., 0., 0.), up)
         p.screenshot(folder / f"{name}.png")
     radius, height = float(np.hypot(camera[0], camera[1])), float(camera[2])
     start = float(np.arctan2(camera[1], camera[0]))
@@ -222,13 +215,12 @@ def orbit(example, name, title, layer, *, normal, extent_points, static=None,
             t = k / frames
             s = hi_s - (hi_s - lo_s) * 0.5 * (1. - np.cos(2 * np.pi * sweeps * t))  # back and forth
             for actor in actors:
-                p.remove_actor(actor)
+                p.renderer.RemoveViewProp(actor)
             if on_frame is not None:
                 on_frame(t)
             actors = layer(p, normal, s * normal)
             a = start + 2 * np.pi * t if rotate_camera else start
-            p.camera_position = [(radius * np.cos(a), radius * np.sin(a), height), (0., 0., 0.), up]
-            p.render()
+            p.set_camera((radius * np.cos(a), radius * np.sin(a), height), (0., 0., 0.), up)
             write_frame(p.screenshot())
     p.close()
     print(f"saved {(folder / (f'{name}.png' if still else mp4.name)).relative_to(ROOT)}"
@@ -314,17 +306,16 @@ def bc_overview(example, surface, params, g, lower, upper, info, *, name="bc", c
 
     cameras = {"iso": (2.2, -2.6, 1.6), "front (-y)": (0., -3.6, 0.), "side (+x)": (3.6, 0., 0.),
                "top (+z)": (0., 0.001, 3.6)}
-    p = pv.Plotter(off_screen=True, shape=(2, 2), window_size=(1400, 1250), border=False)
+    p = Scene((2, 2), (1400, 1250))
     unit = np.asarray(normal, float) / np.linalg.norm(normal)
     for k, (label, camera) in enumerate(cameras.items()):
         p.subplot(k // 2, k % 2)
-        p.set_background("white")
-        layer(p, unit, far)
-        if k == 0:
-            p.add_scalar_bar(title=scalars, color="black")
+        actors = layer(p, unit, far)
+        if k == 0 and actors:
+            p.scalar_bar(actors[0].GetMapper().GetLookupTable(), scalars)
         p.add_text(label if k else "\n".join(info) + "\n\nview: iso", font_size=12 if k else 11,
                    color="black")
-        p.camera_position = [camera, (0., 0., 0.), (0., 0., 1.) if "top" not in label else (0., 1., 0.)]
+        p.set_camera(camera, (0., 0., 0.), (0., 0., 1.) if "top" not in label else (0., 1., 0.))
     folder = out_dir(example)
     p.screenshot(folder / f"{name}.png")
     p.close()

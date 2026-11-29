@@ -6,29 +6,14 @@ import argparse
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+if __package__ in (None, ""):
+    # Resolve project modules without shadowing the standard library with scripts/profile.
+    sys.path[0] = str(Path(__file__).resolve().parent.parent)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--device", default="cpu")
-    parser.add_argument("--width", type=int, default=64)
-    parser.add_argument("--height", type=int, default=48)
-    parser.add_argument("--samples", type=int, default=8)
-    parser.add_argument("--passes", type=int, default=1, help="Average independent sample batches")
-    parser.add_argument("--scene", choices=("spheres", "primitives"), default="spheres")
-    parser.add_argument("--depth", type=int, default=6)
-    parser.add_argument("--out", type=Path, default=Path("materials.png"))
-    args = parser.parse_args()
-    from scripts.render_sphere import configure_device
-    configure_device(args.device)
-
-    import jax
+def primitive_scene(scene, width, height):
     import jax.numpy as jnp
-    from PIL import Image
-    import numpy as np
     from rayMarcher.camera import Camera
-    from rayMarcher.integrator import MaterialIntegrator
     from rayMarcher.materials import Material
     from surfaces.implicit.lipschitz import sdfImplicit
 
@@ -48,11 +33,11 @@ def main():
         q = jnp.array([jnp.linalg.norm(x[:2]) - 0.34, x[2]])
         return jnp.linalg.norm(q) - 0.16
 
-    surfaces = [ball, ball, ball, ground] if args.scene == "spheres" else [
+    surfaces = [ball, ball, ball, ground] if scene == "spheres" else [
         sdfImplicit(fn=rounded_box, dim=3), sdfImplicit(fn=torus, dim=3), ball, ground,
     ]
     camera = Camera.setup_Camera(
-        args.width, args.height, 35., jnp.array([0., 1.05, 4.7]),
+        width, height, 35., jnp.array([0., 1.05, 4.7]),
         jnp.array([0., 0., 0.]), jnp.array([0., 1., 0.]),
     )
     materials = Material(
@@ -61,13 +46,70 @@ def main():
         fuzz=jnp.array([0., 0.035, 0., 0.]),
         ref_idx=jnp.array([1., 1., 1.5, 1.]),
     )
-    renderer = MaterialIntegrator(
-        camera, materials, jnp.array([0.5, 0.7, 1.]), surfaces,
-        samples_per_pixel=args.samples, max_depth=args.depth,
-        scene_bounds=((-20., -2., -20.), (20., 8., 20.)), max_ray_distance=60.,
-    )
     scene_params = [{"center": jnp.array([x, 0., 0.]), "radius": jnp.array(0.5)}
                     for x in (-1.1, 0., 1.1)] + [None]
+    return camera, materials, surfaces, scene_params, dict(
+        background_color=jnp.array([0.5, 0.7, 1.]),
+        scene_bounds=((-20., -2., -20.), (20., 8., 20.)), max_ray_distance=60.,
+    )
+
+
+def neural_scene(width, height):
+    import jax.numpy as jnp
+    from examples.geometry import twisted_torus
+    from rayMarcher.camera import Camera
+    from rayMarcher.materials import Material
+    from surfaces.implicit.lipschitz import sdfImplicit
+    from utils.helpers import geometric_termination_criterion
+
+    surface, params = twisted_torus()
+    camera = Camera.setup_Camera(width, height, 38., jnp.array([1.4, .31, 1.9]),
+                                 jnp.zeros(3), jnp.array([0., 1., 0.]))
+    floor_y = -.70
+    ground = sdfImplicit(fn=lambda p, x: x[1] - floor_y, dim=3)
+    materials = Material(type=jnp.array([1, 0]), albedo=jnp.array([[.94, .47, .22], [.15, .30, .34]]),
+                         fuzz=jnp.array([.025, 0.]), ref_idx=jnp.ones(2))
+    return camera, materials, [surface, ground], [params, None], dict(
+        background_color=jnp.array([.08, .42, .85]),
+        surface_bounds=(((-1., -1., -1.), (1., 1., 1.)),
+                        ((-80., floor_y - .002, -80.), (80., floor_y + .002, 80.))),
+        max_ray_distance=80.,
+        max_ray_march_steps=256, epsilon=.0003,
+        termination_crit_fn=geometric_termination_criterion,
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--device", default="cpu")
+    parser.add_argument("--width", type=int, default=64)
+    parser.add_argument("--height", type=int, default=48)
+    parser.add_argument("--samples", type=int, default=8)
+    parser.add_argument("--passes", type=int, default=1, help="Average independent sample batches")
+    parser.add_argument("--scene", choices=("spheres", "primitives", "twisted_torus"), default="spheres")
+    parser.add_argument("--depth", type=int, help="Maximum path depth (twisted_torus: 64, other scenes: 6)")
+    parser.add_argument("--out", type=Path, default=Path("materials.png"))
+    args = parser.parse_args()
+    from scripts.render_sphere import configure_device
+    configure_device(args.device)
+
+    import jax
+    import jax.numpy as jnp
+    from PIL import Image
+    import numpy as np
+    from rayMarcher.integrator import MaterialIntegrator
+
+    if args.scene == "twisted_torus":
+        camera, materials, surfaces, scene_params, options = neural_scene(args.width, args.height)
+    else:
+        camera, materials, surfaces, scene_params, options = primitive_scene(args.scene, args.width, args.height)
+    depth = args.depth
+    if depth is None:
+        depth = 64 if args.scene == "twisted_torus" else 6
+    renderer = MaterialIntegrator(
+        camera, materials, surfaces=surfaces,
+        samples_per_pixel=args.samples, max_depth=depth, **options,
+    )
     if args.passes < 1:
         parser.error("--passes must be positive")
     accumulated = jnp.zeros((args.height, args.width, 3))

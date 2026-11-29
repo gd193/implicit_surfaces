@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 from examples import visualization as vis
+from examples.vtk_scene import Scene
 
 from utils.factories import add_factory, check_surface, factory_value, geometry_name
 from examples.wos.common import out_dir
@@ -311,7 +312,7 @@ def render(output):
         vis.xy_view(p)
 
     label = "Driven cavity mixing" if driven else "Unforced throughflow"
-    with vis.plotter((4, 1), (1200, 1200)) as p:
+    with Scene((4, 1), (1200, 1200)) as p:
         for row, i in enumerate(np.linspace(0, len(times)-1, 4).astype(int)):
             p.subplot(row, 0)
             vis.add_field(p, colors(i), extent, "dye", rgb=True)
@@ -320,7 +321,7 @@ def render(output):
                        font_size=10, color="black")
         p.screenshot(output / "snapshots.png")
 
-    with vis.plotter((2, 1), (1120, 720)) as p:
+    with Scene((2, 1), (1120, 720)) as p:
         rgb = vis.add_field(p, colors(0), extent, "dye", rgb=True)
         decorate(p)
         p.subplot(1, 0)
@@ -335,25 +336,25 @@ def render(output):
                 vort[:] = np.where(solid, np.nan, omega[i]).ravel()
                 p.add_text(f"{scene_title}, {label}, t = {t:.2f}  |  cyan / coral passive dye",
                            name="time", font_size=11, color="black")
-                p.render()
                 frame = p.screenshot()
                 write_frame(frame)
                 if i % 2 == 0:
                     write_gif(frame[::2, ::2])
 
     base = np.where(solid[..., None], np.nan, data["baseline"])
-    with vis.plotter((1, 2), (1440, 500)) as p:
+    with Scene((1, 2), (1440, 500)) as p:
         vis.add_field(p, np.linalg.norm(base, axis=-1), extent, "harmonic throughflow speed")
         vis.add_streamlines(p, base[..., 0], base[..., 1], extent)
         decorate(p)
         p.subplot(0, 1)
-        chart = pv.Chart2D()
-        chart.title, chart.x_label, chart.y_label = "Flux diagnostic", "x", "flow rate"
-        chart.line(xs, data["baseline_flux"], label="Integrated grid velocity")
-        chart.line(xs, np.full_like(xs, config["flux"]), color="orange", style="--",
-                   label="Wall streamfunction difference")
-        chart.legend_visible = True
-        p.add_chart(chart)
+        from examples.charts import chart_xy, series
+        chart = chart_xy(p.renderer, "x", "flow rate")
+        chart.SetTitle("Flux diagnostic")
+        series(chart, xs, data["baseline_flux"], "steelblue", 2, label="Integrated grid velocity")
+        line = series(chart, xs, np.full_like(xs, config["flux"]), "orange", 2,
+                      label="Wall streamfunction difference")
+        line.GetPen().SetLineType(line.GetPen().DASH_LINE)
+        chart.SetShowLegend(True)
         p.screenshot(output / "baseline.png")
 
 

@@ -2,8 +2,14 @@
 import numpy as np
 import pyvista as pv
 from vtkmodules.vtkCommonCore import vtkLookupTable
+from vtkmodules.vtkCommonDataModel import vtkRectf
+from vtkmodules.vtkChartsCore import vtkAxis, vtkChartXY, vtkPlotPoints
+from vtkmodules.vtkIOExportGL2PS import vtkGL2PSExporter
+import vtkmodules.vtkRenderingGL2PSOpenGL2
+from examples.charts import chart_xy, series
 
-from examples.visualization import INK, MUTED, TEAL, figure_line, figure_text, plotter
+from examples.visualization import INK, MUTED, TEAL, figure_line, figure_text
+from examples.vtk_scene import Scene, rgb
 
 
 WIDTH, HEIGHT = 2100, 1450
@@ -19,12 +25,12 @@ def _map(p, center, field, title, subtitle, cmap, limits, a, b):
                          origin=(center - diameter / 2, y - diameter / 2, 0))
     plane.cell_data["u"] = field.ravel()
     options = dict(cmap=cmap, clim=limits, scalars="u", show_scalar_bar=False,
-                   lighting=False, render=False)
-    p.add_mesh(plane, nan_color="white", **options)
+                   lighting=False)
+    p.add_mesh(plane, **options)
     for radius in (a, b):
         ring = pv.Polygon(center=(center, y, 1), radius=diameter / 2 * radius / b,
                           n_sides=512, fill=False)
-        p.add_mesh(ring, color=MUTED, line_width=1, lighting=False, render=False)
+        p.add_mesh(ring, color=MUTED, line_width=1, lighting=False)
 
     bar_width = 380
     bar = pv.Plane(center=(center, 648, 0), i_size=bar_width, j_size=14,
@@ -38,40 +44,36 @@ def _map(p, center, field, title, subtitle, cmap, limits, a, b):
 
 
 def _profile_chart(p, col, r, values, ci, dense_r, reference):
-    chart = pv.Chart2D(size=(.455, .248), loc=(.035 + col * .48, .075))
-    chart.background_color = "white"
-    chart.border_color = "white"
-    chart.legend_visible = False
-    chart.x_label = "Radius r"
-    chart.y_label = "Solution u(r)" if col == 0 else "Signed error"
+    chart = chart_xy(p.renderer, "Radius r", "Signed error" if col else "Solution u(r)")
+    chart.SetLayoutStrategy(vtkChartXY.AXES_TO_RECT)
+    chart.SetSize(vtkRectf(135 + col * 1008, 175, 865, 285))
+    xaxis, yaxis = chart.GetAxis(vtkAxis.BOTTOM), chart.GetAxis(vtkAxis.LEFT)
     padding = .025 * np.ptp(r)
-    chart.x_range = (r[0] - padding, r[-1] + padding)
-    chart.x_axis.tick_locations = np.linspace(r[0], r[-1], 8)
-    chart.x_axis.tick_labels = [f"{v:.2g}" for v in chart.x_axis.tick_locations]
-    for axis in (chart.x_axis, chart.y_axis):
-        axis.label_size = 23
-        axis.tick_label_size = 20
-        axis.GetTitleProperties().SetColor(pv.Color(INK).float_rgb)
-        axis.GetLabelProperties().SetColor(pv.Color(MUTED).float_rgb)
-        axis.pen.color = MUTED
-        axis.grid_pen.color = "#dbe3e4"
-    chart.x_axis.grid = False
+    xaxis.SetBehavior(vtkAxis.FIXED)
+    xaxis.SetRange(r[0] - padding, r[-1] + padding)
+    xaxis.SetGridVisible(False)
+    for axis in (xaxis, yaxis):
+        axis.GetTitleProperties().SetFontSize(23)
+        axis.GetLabelProperties().SetFontSize(20)
+        axis.GetTitleProperties().SetColor(*rgb(INK))
+        axis.GetLabelProperties().SetColor(*rgb(MUTED))
     if col:
         span = max(np.max(np.abs(values) + ci) * 1.12, 1e-6)
-        chart.y_range = (-span, span)
-    chart.line(dense_r, reference, color=INK, width=3)
+        yaxis.SetBehavior(vtkAxis.FIXED)
+        yaxis.SetRange(-span, span)
+    series(chart, dense_r, reference, INK, 3)
     for radius, value, half_width in zip(r, values, ci):
-        chart.line([radius, radius], [value - half_width, value + half_width], color=TEAL, width=2)
+        series(chart, [radius, radius], [value - half_width, value + half_width], TEAL, 2)
     # GL2PS requires per-point colors and produces invalid PDF paths for circles.
     palette = vtkLookupTable()
     palette.SetNumberOfTableValues(1)
     palette.Build()
-    palette.SetTableValue(0, *pv.Color(TEAL).float_rgba)
-    dots = chart.scatter(r, values, color=TEAL, size=6, style="s")
+    palette.SetTableValue(0, *rgb(TEAL), 1)
+    dots = series(chart, r, values, TEAL, 6, kind=vtkChartXY.POINTS)
+    dots.SetMarkerStyle(vtkPlotPoints.SQUARE)
     dots.SetLookupTable(palette)
     dots.SelectColorArray(dots.GetInput().GetColumnName(0))
     dots.ScalarVisibilityOn()
-    p.add_chart(chart)
 
 
 def render_comparison(path, data, stats, truth):
@@ -89,7 +91,7 @@ def render_comparison(path, data, stats, truth):
     dense_r = np.linspace(a, b, 501)
 
     # A single viewport keeps GL2PS chart labels aligned with the raster field layer.
-    with plotter(size=(WIDTH, HEIGHT)) as p:
+    with Scene(size=(WIDTH, HEIGHT)) as p:
         figure_text(p, f"WALK ON STARS   /   {dim}D", 80, 1381, 24, color=TEAL, bold=True)
         figure_text(p, title, 77, 1293, 68, font="times")
         figure_text(p, f"{view}    /    Unit source    /    u = 0 at r = {a:g}    /    Zero outward flux at r = {b:g}",
@@ -118,8 +120,14 @@ def render_comparison(path, data, stats, truth):
         figure_text(p, f"Radial RMSE   {stats['profile_rmse']:.5f}", WIDTH-80, 40, 23,
               color=TEAL, bold=True, align="right")
 
-        p.camera_position = [(WIDTH/2, HEIGHT/2, 4000), (WIDTH/2, HEIGHT/2, 0), (0, 1, 0)]
-        p.enable_parallel_projection()
+        p.set_camera((WIDTH/2, HEIGHT/2, 4000), (WIDTH/2, HEIGHT/2, 0), (0, 1, 0))
+        p.camera.ParallelProjectionOn()
         p.camera.parallel_scale = HEIGHT / 2
         p.screenshot(path.with_suffix(".png"))
-        p.save_graphic(path.with_suffix(".pdf"), raster=False, painter=False)
+        pdf = vtkGL2PSExporter()
+        pdf.SetRenderWindow(p.window)
+        pdf.SetFilePrefix(str(path))
+        pdf.SetFileFormatToPDF()
+        pdf.CompressOn()
+        pdf.Write3DPropsAsRasterImageOff()
+        pdf.Write()

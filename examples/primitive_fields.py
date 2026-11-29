@@ -8,31 +8,19 @@ import jax.numpy as jnp
 import numpy as np
 
 from examples.primitive_figure import render_fields
-from examples.geometry import sphere
+from examples.geometry import primitive, sphere
 from examples.walker_samples import sample_scalar
 from examples.wost import d2, d3
 from sphereWalker import WoSIntegrator, WoStIntegrator
-from surfaces.implicit.lipschitz import sdfImplicit
-from surfaces.implicit.primitives import bbox_sdf, capsule_sdf
 
 RESULTS = Path(__file__).resolve().parents[1] / "assets/example_results"
 PRIMITIVES = ("ball", "box", "capsule")
 
 
-def geometry(name, dim, scale):
-    if name == "ball":
-        return sphere(dim, scale)
-    if name == "box":
-        half = jnp.full(dim, .8 * scale)
-        return sdfImplicit(fn=bbox_sdf, dim=dim), dict(min_corner=-half, max_corner=half)
-    endpoint = jnp.array([.72, .25, .2][:dim]) * scale
-    return sdfImplicit(fn=capsule_sdf, dim=dim), dict(a=-endpoint, b=endpoint, radius=.42 * scale)
-
-
 def generate(method, dim, name, n, walks, seed, output):
     mixed = method == "wost"
     scale = .3 if mixed else .8
-    surface, params = geometry(name, dim, scale)
+    surface, params = primitive(name, dim, scale)
     axis = (np.arange(n) + .5) * (2 / n) - 1
     points = np.stack(np.meshgrid(*[axis] * dim, indexing="ij"), -1)
     flat = jnp.asarray(points.reshape(-1, dim))

@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 import jax
 import jax.numpy as jnp
 from examples import visualization as vis
+from examples.vtk_scene import Scene
 import numpy as np
 
 from sphereWalker import WoSIntegrator, WoStIntegrator
@@ -90,7 +91,7 @@ def plot(name, panels, extent, title, outline=None, name_suffix=None):
     outline: (X, Y, field) drawn as the zero contour on every panel.
     """
     path = out_dir(name) / f"{name_suffix or name}.png"
-    with vis.plotter((1, len(panels)), (560 * len(panels), 520)) as p:
+    with Scene((1, len(panels)), (560 * len(panels), 520)) as p:
         for i, panel in enumerate(panels):
             p.subplot(0, i)
             label = panel["title"]
@@ -166,7 +167,7 @@ def plot_bc(name, field, g, extent, *, params=None, source=None, info=(), labels
     sdf = np.asarray(jax.vmap(lambda x: field(params, x))(pts)).reshape(n, n)
     edge = vis.contour(sdf, extent)
     path = out_dir(name) / "bc.png"
-    with vis.plotter(size=(1000, 850)) as p:
+    with Scene(size=(1000, 850)) as p:
         if source is not None:
             f = np.where(sdf < 0, np.asarray(jax.vmap(source)(pts)).reshape(n, n), np.nan)
             lim = float(np.nanmax(np.abs(f))) or 1.
@@ -190,13 +191,18 @@ def plot_bc(name, field, g, extent, *, params=None, source=None, info=(), labels
                 else:
                     step = max(1, edge.n_points // 40)
                     vis.add_arrows(p, edge.points[::step], values[::step], edge.length * .07, cmap=cmap)
-        if labels:
-            p.add_point_labels([(x, y, 0.) for (x, y), _ in labels], [s for _, s in labels],
-                               show_points=False, always_visible=True, text_color="black",
-                               shape_color="white")
+        from vtkmodules.vtkRenderingCore import vtkBillboardTextActor3D
+        for (x, y), text in labels:
+            actor = vtkBillboardTextActor3D()
+            actor.SetInput(text)
+            actor.SetPosition(x, y, .001)
+            actor.GetTextProperty().SetColor(0, 0, 0)
+            actor.GetTextProperty().SetBackgroundColor(1, 1, 1)
+            actor.GetTextProperty().SetBackgroundOpacity(.9)
+            p.renderer.AddActor(actor)
         p.add_text("\n".join([f"{name}: boundary conditions", *info]), font_size=11, color="black")
         vis.xy_view(p)
-        p.reset_camera(bounds=(*extent, 0., 0.))
+        p.renderer.ResetCamera((*extent, 0., 0.))
         p.screenshot(path)
     print(f"saved {path.relative_to(ROOT)}")
 

@@ -347,7 +347,7 @@ def render3d(name, *, title, levels=(.2, .45), camera=(2.2, -2.6, 1.6),
 
     def clip_actor(actor):
         if clip_plane is not None:
-            actor.mapper.AddClippingPlane(clip_plane)
+            actor.GetMapper().AddClippingPlane(clip_plane)
         return actor
 
     def on_frame(t):
@@ -380,10 +380,27 @@ def render3d(name, *, title, levels=(.2, .45), camera=(2.2, -2.6, 1.6),
         actors = [p.add_text(f"t = {frame_time:.2f}", position="lower_left",
                              font_size=10, color="black")]
         if smoke_frames is not None:
-            actors.append(p.add_volume(grid, scalars='smoke', cmap=['#303941', '#303941'], clim=(0., 1.),
-                          opacity=[0., .01, .018, .025, .032, .040, .048, .056],
-                          opacity_unit_distance=float(min(render_spacing)),
-                          show_scalar_bar=False, shade=False))
+            from vtkmodules.vtkCommonDataModel import vtkPiecewiseFunction
+            from vtkmodules.vtkRenderingCore import vtkColorTransferFunction, vtkVolume
+            from vtkmodules.vtkRenderingVolumeOpenGL2 import vtkSmartVolumeMapper
+            mapper = vtkSmartVolumeMapper()
+            mapper.SetInputData(grid)
+            mapper.SetScalarModeToUsePointFieldData()
+            mapper.SelectScalarArray("smoke")
+            volume = vtkVolume()
+            volume.SetMapper(mapper)
+            opacity = vtkPiecewiseFunction()
+            for x, alpha in zip(np.linspace(0, 1, 8), [0., .01, .018, .025, .032, .040, .048, .056]):
+                opacity.AddPoint(x, alpha)
+            colors = vtkColorTransferFunction()
+            colors.AddRGBPoint(0., 48/255, 57/255, 65/255)
+            prop = volume.GetProperty()
+            prop.SetColor(colors)
+            prop.SetScalarOpacity(opacity)
+            prop.SetScalarOpacityUnitDistance(float(min(render_spacing)))
+            prop.SetInterpolationTypeToLinear()
+            p.renderer.AddVolume(volume)
+            actors.append(volume)
         elif "dyes" in state:
             for mesh, color in zip(state["dyes"], ("tomato", "royalblue")):
                 if mesh.n_points:

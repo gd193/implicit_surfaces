@@ -17,8 +17,9 @@ import sys
 import tempfile
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
+if __package__ in (None, ""):
+    # Resolve project modules without shadowing the standard library with scripts/profile.
+    sys.path[0] = str(Path(__file__).resolve().parents[1])
 
 from utils.video import video_writer
 

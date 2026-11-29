@@ -30,11 +30,19 @@ class ImplicitScene:
     A closest_hit with complete=False is only the nearest *known* hit: an
     exhausted/invalid surface query could have hidden a closer intersection.
     """
-    def __init__(self, surfaces, **march_options):
+    def __init__(self, surfaces, *, surface_bounds=None, **march_options):
         self.surfaces = tuple(surfaces)
         if not self.surfaces:
             raise ValueError('at least one implicit surface is required')
-        self.marchers = tuple(RayMarcher.from_surface(s, **march_options) for s in self.surfaces)
+        if surface_bounds is not None and len(surface_bounds) != len(self.surfaces):
+            raise ValueError("surface_bounds must contain one bounds entry per surface")
+        marchers = []
+        for index, surface in enumerate(self.surfaces):
+            options = march_options.copy()
+            if surface_bounds is not None:
+                options["scene_bounds"] = surface_bounds[index]
+            marchers.append(RayMarcher.from_surface(surface, **options))
+        self.marchers = tuple(marchers)
         self._normal_fns = tuple(jax.jit(jax.vmap(s.normal_at, in_axes=(None, 0))) for s in self.surfaces)
 
     def closest_hit(self, params: Sequence[Any], ray_origins: jax.Array,
@@ -72,7 +80,10 @@ class ImplicitScene:
                     normal_fn, surface_params, jax.ShapeDtypeStruct((0, positions.shape[1]), positions.dtype))
                 normals = normals.astype(jnp.result_type(normals, normal_shape.dtype))
                 continue
-            indices, = jnp.nonzero(won, size=winners)
+            # Bucket normal batches to reuse compiled shapes across path bounces.
+            # Padding repeats a winning point so each duplicate writes the same normal.
+            size = min(count, 1 << (winners - 1).bit_length())
+            indices, = jnp.nonzero(won, size=size, fill_value=jnp.argmax(won))
             hit_normals = bounded_map(
                 lambda points: normal_fn(surface_params, points), positions[indices],
                 max_active_states=marcher.max_active_states)

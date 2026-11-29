@@ -1,18 +1,6 @@
-"""Off-screen PyVista plots for sampled surfaces and Cartesian fields."""
-from contextlib import contextmanager
-
+"""Off-screen VTK plots for sampled surfaces and Cartesian fields."""
 import numpy as np
 import pyvista as pv
-
-
-@contextmanager
-def plotter(shape=(1, 1), size=(900, 700), *, groups=None):
-    p = pv.Plotter(off_screen=True, shape=shape, window_size=size, border=False, groups=groups)
-    p.set_background("white", all_renderers=True)
-    try:
-        yield p
-    finally:
-        p.close()
 
 
 def image_grid(shape, extent):
@@ -32,16 +20,17 @@ def add_field(p, values, extent, label, *, cmap="viridis", clim=None, cells=Fals
                     i_resolution=nx if cells else nx-1, j_resolution=ny if cells else ny-1)
     data = grid.cell_data if cells else grid.point_data
     data[label] = np.ascontiguousarray(values.reshape((-1, 3) if rgb else -1))
-    p.add_mesh(grid, scalars=label, cmap=cmap, clim=clim, rgb=rgb, lighting=False,
-               nan_color="white", scalar_bar_args={"title": label, "color": "black",
+    p.add_mesh(grid, scalars=label, cmap=cmap, clim=clim, rgb_values=rgb, lighting=False,
+               scalar_bar_args={"title": label, "color": "black",
                "title_font_size": 14, "label_font_size": 12})
     return data[label]
 
 
 def xy_view(p):
-    p.view_xy()
-    p.enable_parallel_projection()
-    xmin, xmax, ymin, ymax, _, _ = p.bounds
+    p.set_camera((0, 0, 1), (0, 0, 0), (0, 1, 0))
+    p.renderer.ResetCamera()
+    p.camera.ParallelProjectionOn()
+    xmin, xmax, ymin, ymax, _, _ = p.renderer.ComputeVisiblePropBounds()
     left, bottom, right, top = p.renderer.GetViewport()
     width, height = p.window_size
     aspect = width * (right - left) / (height * (top - bottom))
@@ -94,13 +83,14 @@ RULE = "#c2cfd0"
 
 
 def figure_text(p, value, x, y, size, *, color=INK, bold=False, align="left", font="arial"):
-    actor = p.add_text(value, position=(x, y), font=font, color=color,
-                       font_size=size // 2, render=False)
-    actor.prop.font_size = size
-    actor.prop.bold = bold
-    actor.prop.justification_horizontal = align
+    actor = p.add_text(value, position=(x, y), color=color)
+    prop = actor.GetTextProperty()
+    prop.SetFontFamilyAsString(font.title())
+    prop.SetFontSize(size)
+    prop.SetBold(bold)
+    prop.SetJustification({"left": 0, "center": 1, "right": 2}[align])
 
 
 def figure_line(p, start, end, color=RULE, width=1):
     p.add_mesh(pv.Line((*start, 1), (*end, 1)), color=color,
-               lighting=False, line_width=width, render=False)
+               lighting=False, line_width=width)

@@ -93,6 +93,7 @@ class MaterialIntegrator:
     Each bounce uses the same adaptive marcher and compaction as the simple renderer.
     The nearest hit selects row i of Material. Cameras/backgrounds can change
     between renders; surfaces and marching options are fixed at construction.
+    Optional surface_bounds override the shared scene_bounds for each marcher.
 
     render(params, key) returns linear RGB of shape (height, width, 3).
     ray_offset is a world-space separation for secondary rays; it should exceed
@@ -112,6 +113,7 @@ class MaterialIntegrator:
                  ray_offset: float = 1e-3,
                  max_active_states: int = DEFAULT_MAX_ACTIVE_STATES,
                  scene_bounds: SceneBounds | None = DEFAULT_SCENE_BOUNDS,
+                 surface_bounds: Sequence[SceneBounds | None] | None = None,
                  termination_crit_fn: Callable = level_set_termination_criterion,
                  update_tr_fn: Callable | None = None):
         self.max_active_states = check_int('max_active_states', max_active_states)
@@ -139,7 +141,7 @@ class MaterialIntegrator:
         self.image_width = camera.image_width
         self.scene = ImplicitScene(
             self.surfaces, max_steps=max_ray_march_steps, max_distance=max_ray_distance,
-            epsilon=epsilon, n_compactions=n_compactions, scene_bounds=scene_bounds,
+            epsilon=epsilon, n_compactions=n_compactions, scene_bounds=scene_bounds, surface_bounds=surface_bounds,
             max_active_states=self.max_active_states,
             termination=termination_crit_fn, update_tr=update_tr_fn,
         )

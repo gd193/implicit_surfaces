@@ -1,6 +1,6 @@
 # Examples
 
-Run these modules with `python -m` from the repository root in the project JAX environment. The examples render off-screen with PyVista and VTK.
+Run these modules with `python -m` from the repository root in the project JAX environment. The examples use PyVista for mesh operations and VTK for off-screen rendering. The spheroid and star-jet figures use librsvg (`rsvg-convert`) for PNG and PDF export.
 
 | Solver | Dimension | Module | Scenes |
 | --- | --- | --- | --- |
@@ -23,6 +23,25 @@ Each run samples a 384 × 384 grid with 4,096 walks per interior cell and 65 rad
 | 2D annulus | 3D spherical shell |
 | --- | --- |
 | [![Estimated annulus field, analytical solution and radial error](../assets/example_results/wost/annulus/annulus_comparison.png)](../assets/example_results/wost/annulus/annulus_comparison.pdf) | [![Estimated equatorial shell field, analytical solution and radial error](../assets/example_results/wost/shell/shell_comparison.png)](../assets/example_results/wost/shell/shell_comparison.pdf) |
+
+## Rendering
+
+Run these commands from the repository root. The neural material scene loads the bundled Softplus checkpoint and uses the degree-2 Warp backend from `jnp_bounds`. A matte teal ground plane sits beneath the copper torus and reflects in its folds.
+
+```sh
+python -m scripts.render_orbit --device gpu --width 384 --height 384 --frames 36 --fps 12 \
+  --axis 0.35,1,0.55 --radius 2.25 --start-angle 35 --samples 3 --out outputs/renders/torus.gif
+python -m scripts.render_materials --device gpu --scene primitives --width 384 --height 240 \
+  --samples 8 --passes 4 --out outputs/renders/primitives.png
+python -m scripts.render_materials --device gpu --scene twisted_torus --width 384 --height 300 \
+  --samples 16 --depth 64 --out outputs/renders/twisted_torus_metal.png
+```
+
+For the matching 36-frame neural orbit, see the [checkpoint and orbit command](../assets/models/README.md).
+
+## Mesh extraction
+
+Run `python -m examples.meshing` to regenerate the four [depth-8 figures](../README.md#mesh-extraction) as PNG previews and full-size PDFs. The planar example prunes a quadtree with a Lipschitz bound and extracts the outer plate and circular cutout as indexed line segments. The 3D example runs both octree extractors on the Saturn field with a distance tolerance equal to the finest cell diagonal (√3/128, rounded up). The enlarged views show the emitted vertices in 2D and triangle edges in 3D.
 
 ## Primitive solution data
 

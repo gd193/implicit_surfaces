@@ -12,5 +12,8 @@ dependencies:
   - scipy
   - trimesh
   - pyvista
+  - vtk
+  - trame-vtk
+  - librsvg
   - ffmpeg
   - pillow

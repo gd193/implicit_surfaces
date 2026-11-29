@@ -1,0 +1,66 @@
+# Implicit surfaces
+
+JAX algorithms for rendering, solving PDEs, simulating flow, sampling surfaces, and extracting meshes from implicit fields. The examples below use analytic signed-distance functions (SDFs), fields with a known Lipschitz bound, and a learned neural field.
+
+## Examples
+
+Select a preview to open the full figure or animation. For commands and scene options, see the [examples guide](examples/README.md).
+
+### Rendering
+
+#### Camera orbits
+
+| Analytic SDF · torus | Neural implicit · twisted torus |
+| :---: | :---: |
+| [<img src="assets/example_results/rendering/torus.png" height="180" alt="Normal-colored analytic torus viewed from an oblique angle. Open the camera orbit.">](assets/example_results/rendering/torus.gif) | [<img src="assets/example_results/rendering/twisted_torus.png" height="180" alt="Normal-colored folds of the learned twisted torus. Open the camera orbit.">](assets/example_results/rendering/twisted_torus.gif) |
+
+Both cameras make a full revolution. The colors encode the surface normal at each ray hit. [Orbit renderer](docs/orbit_video.md)
+
+#### Material renders
+
+| Analytic SDFs · three primitives | Neural implicit · twisted torus |
+| :---: | :---: |
+| [<img src="assets/example_results/rendering/primitives.png" height="180" alt="A diffuse rounded box, metallic torus, and glass sphere on a ground plane">](assets/example_results/rendering/primitives.png) | [<img src="assets/example_results/rendering/twisted_torus_metal.png" height="180" alt="Copper twisted torus on a matte teal floor under a blue sky">](assets/example_results/rendering/twisted_torus_metal.png) |
+
+The same material renderer traces diffuse, reflected, and refracted rays in the SDF scene and reflected rays on the neural field’s zero set. [Reproduce the rendering examples](examples/README.md#rendering)
+
+### Walk on Spheres (WoS)
+
+| 2D · disk, square, capsule | 3D · ball, cube, capsule |
+| :---: | :---: |
+| [![Poisson solutions inside three planar SDF primitives](assets/example_results/wos/2d/fields.png)](assets/example_results/wos/2d/fields.png) | [![Cutaways and near-equatorial slices of three volumetric Poisson solutions](assets/example_results/wos/3d/fields.png)](assets/example_results/wos/3d/fields.png) |
+
+The solver estimates the solution of −Δu = 1 using 1,024 walks per interior grid point, with zero potential on each primitive’s boundary. [Primitive datasets and reproduction commands](examples/README.md#primitive-solution-data)
+
+### Walk on Stars (WoSt)
+
+| 2D · annulus | 3D · spherical shell |
+| :---: | :---: |
+| [![Annulus solution, analytical reference, signed error and radial profiles](assets/example_results/wost/annulus/annulus_comparison.png)](assets/example_results/wost/annulus/annulus_comparison.pdf) | [![Equatorial slice and radial error profile in the spherical shell](assets/example_results/wost/shell/shell_comparison.png)](assets/example_results/wost/shell/shell_comparison.pdf) |
+
+Walks reflect at the outer boundary and terminate at the inner boundary. The radial profiles compare the Monte Carlo estimates with the analytical solutions. [Annulus example](examples/wost/d2.py) · [Shell example](examples/wost/d3.py)
+
+### Monte Carlo fluids
+
+| Star | Disk |
+| :---: | :---: |
+| [<img src="assets/example_results/fluids/star_jet.png" width="500" alt="Vorticity and speed around a star obstacle">](assets/example_results/fluids/star_jet.pdf) | [<img src="assets/example_results/fluids/disk_jet.png" width="500" alt="Vorticity and speed around a disk obstacle">](assets/example_results/fluids/disk_jet.pdf) |
+| **Square** | **Capsule** |
+| [<img src="assets/example_results/fluids/square_jet.png" width="500" alt="Vorticity and speed around a square obstacle">](assets/example_results/fluids/square_jet.pdf) | [<img src="assets/example_results/fluids/capsule_jet.png" width="500" alt="Vorticity and speed around a capsule obstacle">](assets/example_results/fluids/capsule_jet.pdf) |
+
+Each jet enters from the left. The final frames at t = 1.975 show advected vorticity and smoothed speed from a Walk on Spheres streamfunction gradient estimate, using 48 walks per query on a 128 × 65 grid. Each panel uses its own color scale. [Fluid examples](examples/fluids/README.md#2d-vorticity-evolution)
+
+### Surface sampling
+
+[<img src="assets/example_results/sampling/spheroid/spheroid.png" width="580" alt="Uniform and curvature-weighted samples on a prolate spheroid, with end-on views of the tips">](assets/example_results/sampling/spheroid/spheroid.pdf)
+
+Rays use a global Lipschitz bound to find hits on a prolate spheroid. Two draws from the same hit pool show how curvature weighting concentrates more samples near the tips. [Sampling example](examples/sampling/spheroid.py)
+
+### Mesh extraction
+
+| Marching squares / cubes | Dual contouring |
+| :---: | :---: |
+| [<img src="assets/example_results/meshing/marching_2d.png" width="500" alt="2D marching squares. Plate with a circular cutout and a magnified corner.">](assets/example_results/meshing/marching_2d.pdf) | [<img src="assets/example_results/meshing/dual_2d.png" width="500" alt="2D dual contouring. Plate with a circular cutout and a magnified corner.">](assets/example_results/meshing/dual_2d.pdf) |
+| [<img src="assets/example_results/meshing/marching_3d.png" width="500" alt="3D marching cubes. Sphere and tilted ring with a close-up of the triangulation.">](assets/example_results/meshing/marching_3d.pdf) | [<img src="assets/example_results/meshing/dual_3d.png" width="500" alt="3D dual contouring. Sphere and tilted ring with a close-up of the triangulation.">](assets/example_results/meshing/dual_3d.pdf) |
+
+Both methods refine to depth 8, giving a finest cell width of 1/128 in a domain two units across. In 2D, marching squares places vertices on grid edges. Dual contouring fits them to the local tangents, recovering the sharp plate corner visible in the inset. In 3D, both methods triangulate the same 1-Lipschitz Saturn field. Each figure reports the emitted elements and the cells that reached the depth limit without a certificate or a mesh patch. [Reproduce the figures](examples/README.md#mesh-extraction) · [Mesh extraction guide](docs/mesh_extraction.md)

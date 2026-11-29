@@ -6,7 +6,10 @@ from pathlib import Path
 import jax
 import jax.numpy as jnp
 import numpy as np
-from examples.visualization import plotter, xy_view
+import pyvista as pv
+from vtkmodules.vtkRenderingAnnotation import vtkCubeAxesActor
+from examples.visualization import xy_view
+from examples.vtk_scene import Scene
 
 from surfaceSampler.resampling import curvature_weights, resample_indices
 from surfaceSampler.sampler import SurfaceSampler
@@ -112,14 +115,26 @@ def run(dim, preset, default_surface):
     if dim == 2:
         xyz = np.column_stack((points, np.zeros(len(points))))
         bounds.extend((0., 0.))
-    with plotter(size=(900, 900)) as p:
+    with Scene(size=(900, 900)) as p:
         if len(xyz):
-            p.add_points(xyz, color="steelblue", point_size=3, render_points_as_spheres=True)
-        p.show_bounds(bounds=bounds, color="black", show_zaxis=dim == 3, show_zlabels=dim == 3)
+            actor = p.add_mesh(pv.PolyData(xyz), color="steelblue")
+            actor.GetProperty().SetPointSize(3)
+            actor.GetProperty().RenderPointsAsSpheresOn()
+        axes = vtkCubeAxesActor()
+        axes.SetBounds(*bounds)
+        axes.SetCamera(p.camera)
+        axes.SetZAxisVisibility(dim == 3)
+        axes.SetFlyModeToOuterEdges()
+        for axis in range(3):
+            axes.GetTitleTextProperty(axis).SetColor(0, 0, 0)
+            axes.GetLabelTextProperty(axis).SetColor(0, 0, 0)
+        for prop in (axes.GetXAxesLinesProperty(), axes.GetYAxesLinesProperty(), axes.GetZAxesLinesProperty()):
+            prop.SetColor(0, 0, 0)
+        p.renderer.AddActor(axes)
         if dim == 2:
             xy_view(p)
         else:
-            p.view_isometric()
-        p.reset_camera(bounds=bounds)
+            p.set_camera((1, 1, 1), (0, 0, 0), (0, 0, 1))
+        p.renderer.ResetCamera(bounds)
         p.screenshot(out / "points.png")
     print(f"{len(points)} points from {rays_cast} rays saved to {out}")

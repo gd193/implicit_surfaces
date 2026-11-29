@@ -4,7 +4,8 @@ import json
 import numpy as np
 import pyvista as pv
 
-from examples.visualization import MUTED, TEAL, figure_line, figure_text, plotter
+from examples.visualization import MUTED, TEAL, figure_line, figure_text
+from examples.vtk_scene import Scene
 
 
 def _cutaway(p, field, x, y, side, colors):
@@ -40,7 +41,7 @@ def render_fields(folder, method, dim, names):
                  "Zero potential on each obstacle   /   Zero flux on the outer boundary")
     labels = {"ball": "Disk" if dim == 2 else "Ball", "box": "Square" if dim == 2 else "Cube",
               "capsule": "Capsule"}
-    with plotter(size=(width, height)) as p:
+    with Scene(size=(width, height)) as p:
         figure_text(p, f"{solver.upper()}   /   {dim}D", 68, height-67, 24, color=TEAL, bold=True)
         figure_text(p, "Poisson fields with a uniform source", 64, height-152, 60, font="times")
         figure_text(p, condition, 68, height-202, 27, color=MUTED)
@@ -57,7 +58,7 @@ def render_fields(folder, method, dim, names):
             plane = pv.ImageData(dimensions=(n+1, n+1, 1), spacing=(side/n, side/n, 1),
                                  origin=(x-side/2, y-side/2, 0))
             plane.cell_data["u"] = section.ravel(order="F")
-            p.add_mesh(plane, lighting=False, nan_color="white", **colors)
+            p.add_mesh(plane, lighting=False, **colors)
         if dim == 3:
             figure_line(p, (68, 701), (width-68, 701))
             figure_text(p, f"Central section   /   z = {section_z:.3g}", 68, 638, 28, color=MUTED)
@@ -70,7 +71,7 @@ def render_fields(folder, method, dim, names):
         p.add_mesh(bar, lighting=False, **colors)
         for t in (0., .5, 1.):
             figure_text(p, f"{t*upper:.3f}", 1220+440*t, 54, 19, color=MUTED, align="center")
-        p.camera_position = [(width/2, height/2, 4000), (width/2, height/2, 0), (0, 1, 0)]
-        p.enable_parallel_projection()
+        p.set_camera((width/2, height/2, 4000), (width/2, height/2, 0), (0, 1, 0))
+        p.camera.ParallelProjectionOn()
         p.camera.parallel_scale = height/2
         p.screenshot(folder / "fields.png")
