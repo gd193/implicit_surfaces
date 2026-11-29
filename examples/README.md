@@ -96,6 +96,12 @@ provides a Lipschitz bound `L`. For a Taylor-bounded field without a global boun
 you want to resolve. The residual tolerance `--epsilon` is in field units. Incomplete
 rays are reported before any output is written.
 
+To reproduce the [spheroid comparison](../assets/example_results/sampling/spheroid/spheroid.png), run
+`python -m examples.sampling.spheroid`. It draws 1,600 points per method from a shared pool
+of ray hits. The weighted panel uses `(1 + 0.8 * C)^2` to emphasize the high-curvature tips.
+The command saves the PNG and PDF under `assets/example_results/sampling/spheroid/` and
+the rotatable view at `outputs/sampling/spheroid.html`.
+
 ## Supplying geometry and boundary data
 
 A surface factory is a Python callable returning `(surface, params)`. Pass an import path
