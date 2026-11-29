@@ -1,4 +1,4 @@
-"""Render solved WoS volumes (from common.solve_volume) with PyVista.
+"""Render solved WoS volumes (from common.solve_grid) with PyVista.
 
 Solving and rendering are separate: this module only reads
 outputs/renders/wos/<name>/volume.npz and writes next to it. Values are NaN outside the domain; for
@@ -20,6 +20,7 @@ import numpy as np
 import pyvista as pv
 from scipy import ndimage
 
+from utils.video import video_writer
 from examples.wos.common import ROOT, out_dir, volume_path
 
 pv.OFF_SCREEN = True
@@ -216,18 +217,19 @@ def orbit(example, name, title, layer, *, normal, extent_points, static=None,
     radius, height = float(np.hypot(camera[0], camera[1])), float(camera[2])
     start = float(np.arctan2(camera[1], camera[0]))
     mp4 = folder / f"{name}_orbit.mp4"
-    p.open_movie(str(mp4), framerate=30)
-    for k in range(frames):
-        t = k / frames
-        s = hi_s - (hi_s - lo_s) * 0.5 * (1. - np.cos(2 * np.pi * sweeps * t))  # back and forth
-        for actor in actors:
-            p.remove_actor(actor)
-        if on_frame is not None:
-            on_frame(t)
-        actors = layer(p, normal, s * normal)
-        a = start + 2 * np.pi * t if rotate_camera else start
-        p.camera_position = [(radius * np.cos(a), radius * np.sin(a), height), (0., 0., 0.), up]
-        p.write_frame()
+    with video_writer(mp4, p.window_size, 30) as write_frame:
+        for k in range(frames):
+            t = k / frames
+            s = hi_s - (hi_s - lo_s) * 0.5 * (1. - np.cos(2 * np.pi * sweeps * t))  # back and forth
+            for actor in actors:
+                p.remove_actor(actor)
+            if on_frame is not None:
+                on_frame(t)
+            actors = layer(p, normal, s * normal)
+            a = start + 2 * np.pi * t if rotate_camera else start
+            p.camera_position = [(radius * np.cos(a), radius * np.sin(a), height), (0., 0., 0.), up]
+            p.render()
+            write_frame(p.screenshot())
     p.close()
     print(f"saved {(folder / (f'{name}.png' if still else mp4.name)).relative_to(ROOT)}"
           + (f" and {mp4.name}" if still else ""))

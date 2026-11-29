@@ -1,0 +1,28 @@
+{
+  "solver": "wost",
+  "dimension": 2,
+  "primitive": "box",
+  "primitive_parameters": {
+    "min_corner": [
+      -0.24,
+      -0.24
+    ],
+    "max_corner": [
+      0.24,
+      0.24
+    ]
+  },
+  "source": 1,
+  "dirichlet_value": 0,
+  "boundary_epsilon": 0.0002,
+  "max_steps": 3000,
+  "seed": 20261019,
+  "points_per_axis": 1024,
+  "interior_points": 763076,
+  "walks_per_point": 1024,
+  "dirichlet_hits": 781389824,
+  "device": "NVIDIA GeForce RTX 3090",
+  "seconds_including_compilation": 91.78075586212799,
+  "reflecting_ball_radius": 1.0,
+  "outward_flux": 0
+}

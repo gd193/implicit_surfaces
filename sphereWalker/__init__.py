@@ -10,7 +10,6 @@ from sphereWalker.ops import (
     average_draws,
     finish_step,
     first_ball_source_weight,
-    get_scatter_fn,
     run_chunked,
     walker_status,
 )
@@ -38,5 +37,5 @@ __all__ = [
     'GradientWalkerState', 'GradientStarWalkerState', 'DifferentialWalkerState',
     'StateT', 'WalkerOutput', 'WalkerDiagnostics',
     'walker_status', 'finish_step', 'average_draws', 'run_chunked',
-    'first_ball_source_weight', 'get_scatter_fn',
+    'first_ball_source_weight',
 ]

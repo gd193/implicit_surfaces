@@ -14,7 +14,6 @@ from sphereWalker.ops import (
     _compact_step,
     compaction_schedule,
     create_zero_buffer,
-    get_scatter_fn,
     mask_leaf,
     pad_to_bucket,
 )
@@ -76,20 +75,27 @@ class MCIntegrator(Generic[StateT], abc.ABC):
     def _compute_accumulator_update(self, params: Any, state: StateT) -> Any:
         """Contribution of one finished sample."""
 
-    def _refill_state(self, current_states: StateT, is_valid_mask: jnp.ndarray,
-                      free_indices: jnp.ndarray, new_positions: jnp.ndarray, new_keys: jnp.ndarray,
-                      init_trust_region_size: float) -> StateT:
-        """Reset freed slots and write fresh initial states into valid ones."""
-        scatter = get_scatter_fn(free_indices, is_valid_mask)
-        fresh = self._get_initial_state(
-            new_positions, new_keys, init_trust_region_size, new_positions.shape[0])
+    # Number of walker states launched together from one starting point and key.
+    _lanes_per_start = 1
 
-        def refill(old, new):
-            # Typed PRNG keys have no zero; any valid key is a placeholder.
-            reset = (new[0] if jax.dtypes.issubdtype(old.dtype, jax.dtypes.prng_key)
-                     else jnp.zeros(old.shape[1:], old.dtype))
-            return scatter(old, new, reset)
-        return jax.tree.map(refill, current_states, fresh)
+    def _launch_states(self, params, positions, keys, init_tr):
+        return self._get_initial_state(positions, keys, init_tr, positions.shape[0])
+
+    @partial(jax.jit, static_argnums=(0,))
+    def _launch_batch(self, params, positions, start_indices, rng_key, init_tr):
+        keys = jax.vmap(lambda i: jr.fold_in(rng_key, i))(start_indices)
+        return self._launch_states(params, positions, keys, init_tr)
+
+    def _initial_batch(self, params, positions, size, n_samples, key, init_tr):
+        width = self._lanes_per_start
+        starts = jnp.arange(size // width, dtype=jnp.int32)
+        parents = starts // (n_samples // width)
+        states = self._launch_batch(params, positions[parents], starts, key, init_tr)
+        return states, jnp.repeat(parents, width)
+
+    def _buffer_size(self, total, limit):
+        size = min(total, limit)
+        return size - size % self._lanes_per_start
 
     def _transition_state_phases(self, params: Any, states: StateT,
                                  init_trust_region_size: float) -> StateT:
@@ -147,6 +153,10 @@ class MCIntegrator(Generic[StateT], abc.ABC):
                             ('max_active_states', max_active_states), ('jit_buck_size', jit_buck_size)):
             check_int(name, value)
         check_int('n_compactions', n_compactions, minimum=0)
+        if n_samples % self._lanes_per_start:
+            raise ValueError(f'n_samples must be a multiple of {self._lanes_per_start}')
+        if max_active_states < self._lanes_per_start:
+            raise ValueError(f'max_active_states must be at least {self._lanes_per_start}')
         positions = jnp.asarray(positions, dtype=jnp.result_type(positions, jnp.float32))
         if positions.ndim != 2 or positions.shape[1] != self.dim:
             raise ValueError('positions must have shape (N, dim)')
@@ -190,41 +200,56 @@ class MCIntegrator(Generic[StateT], abc.ABC):
         updated_accumulated_nSteps = current_accumulated_nSteps.at[done_parents].add(done_nSteps, mode='drop')
         updated_accumulated_w = (updated_sums, updated_counts)
 
-        # Refill active states
-        free_indices_mask = jnp.nonzero(is_done, size=active_buffer_size, fill_value=active_buffer_size)[0]
-        n_free = jnp.sum(is_done, dtype=next_task_index.dtype)
+        # A start needs a whole group of free slots. Park any leftover slot
+        # until another leg finishes. Live legs can move or finish independently.
+        width = self._lanes_per_start
+        free = is_done | (current_parents == -1)
+        free_indices = jnp.nonzero(free, size=active_buffer_size, fill_value=active_buffer_size)[0]
+        n_free = jnp.sum(free, dtype=next_task_index.dtype)
+        n_launch = jnp.minimum(n_free - n_free % width, N_total_samples - next_task_index)
+        capacity = active_buffer_size // width
+        next_parents = jnp.where(is_done, -1, current_parents)
 
-        offsets = jnp.arange(active_buffer_size, dtype=next_task_index.dtype)
-        candidate_indices = next_task_index + offsets
-        valid_candidates_mask = jnp.logical_and(candidate_indices < N_total_samples, offsets < n_free)
+        def launch(offsets):
+            starts = next_task_index // width + jnp.minimum(offsets, n_launch // width - 1)
+            parents = starts // (n_samples // width)
+            states = self._launch_batch(params, initial_position_batch[parents], starts,
+                                        rng_key, init_trust_region_size)
+            return states, jnp.repeat(parents, width)
 
-        new_parents_val = candidate_indices // n_samples
-        safe_new_parents_read = jnp.where(valid_candidates_mask, new_parents_val, 0)
-        new_positions_val = initial_position_batch[safe_new_parents_read, :]
-        new_keys_val = jax.vmap(lambda i: jr.fold_in(rng_key, i))(candidate_indices)
+        # A full turnover (common for truncated walks) can replace the
+        # buffer directly. Partial refills scatter into the available slots.
+        def replace_all(_):
+            return launch(jnp.arange(capacity, dtype=next_task_index.dtype))
 
-        next_parents = current_parents.at[free_indices_mask].set(-1, mode='drop')
-        target_indices = jnp.where(valid_candidates_mask, free_indices_mask, active_buffer_size)
-        next_parents = next_parents.at[target_indices].set(new_parents_val, mode='drop')
+        def replace_free(carry):
+            # Bound speculative first-ball source work in sparse pair refills.
+            batch = min(capacity, 256) if width > 1 else capacity
 
-        refilled_states = self._refill_state(
-            current_states, valid_candidates_mask, free_indices_mask, new_positions_val,
-            new_keys_val, init_trust_region_size)
+            def refill(i, carry):
+                states, parents = carry
+                fresh, new_parents = launch(i * batch + jnp.arange(batch, dtype=next_task_index.dtype))
+                lanes = i * (batch * width) + jnp.arange(batch * width)
+                targets = jnp.where(lanes < n_launch, free_indices[lanes], active_buffer_size)
+                states = jax.tree.map(lambda old, new: old.at[targets].set(new, mode='drop'), states, fresh)
+                return states, parents.at[targets].set(new_parents, mode='drop')
 
-        # Lanes without a sample are dead: frozen and terminal. A phase
-        # transition selects on status, so it cannot revive them either.
+            batches = (n_launch // width + batch - 1) // batch
+            return jax.lax.fori_loop(0, batches, refill, carry)
+
+        refilled_states = current_states
+        # Only drain-phase compaction can produce a partial group at the
+        # end of the buffer. All starts have already been dispatched then.
+        if active_buffer_size % width == 0:
+            refilled_states, next_parents = jax.lax.cond(
+                n_launch == active_buffer_size, replace_all, replace_free,
+                (current_states, next_parents))
         dead = next_parents == -1
         refilled_states = refilled_states._replace(
             done_flag=refilled_states.done_flag | dead,
             status=jnp.where(dead, WT.INVALID, refilled_states.status).astype(refilled_states.status.dtype))
-
-        # No lax.cond to skip a dead block: on GPU its predicate is copied to
-        # the host every round, and the skipped work (one block per solve) is
-        # not measurable.
         final_states = self._step_block(params, refilled_states, steps_between_refill, unroll_loop)
-
-        # One array, so the host reads both counters with a single copy.
-        counters = jnp.stack([n_free, jnp.sum(next_parents != -1, dtype=n_free.dtype)])
+        counters = jnp.stack([n_launch, jnp.sum(~dead, dtype=n_free.dtype)])
         return final_states, next_parents, updated_accumulated_w, updated_accumulated_nSteps, counters
 
     @partial(jax.jit, static_argnames=['self', 'active_buffer_size',
@@ -287,7 +312,7 @@ class MCIntegrator(Generic[StateT], abc.ABC):
         N_positions = positions_padded.shape[0]
         # Padding only stabilizes storage shapes; it is not extra work.
         N_total_samples = N_original * n_samples
-        active_buffer_size = min(N_total_samples, max_active_states)
+        active_buffer_size = self._buffer_size(N_total_samples, max_active_states)
         compaction_sizes = compaction_schedule(active_buffer_size, n_compactions, compaction_mode)
 
         accumulated_w = (self._get_accumulator_initial(params, positions_padded, rng_key),
@@ -295,11 +320,11 @@ class MCIntegrator(Generic[StateT], abc.ABC):
         accumulated_nSteps = jnp.zeros((N_positions,), dtype=jnp.int32)
         next_task_index_dummy = np.int32(N_total_samples)  # same arg type as integrate_batch
 
+        initial = self._initial_batch(params, positions_padded, active_buffer_size, n_samples,
+                                      rng_key, init_trust_region_size)
+
         def dummy(size):
-            keys = jax.vmap(lambda i: jr.fold_in(rng_key, i))(jnp.arange(size))
-            pos = jnp.broadcast_to(positions_padded[0:1], (size, positions_padded.shape[1]))
-            return (self._get_initial_state(pos, keys, init_trust_region_size, size),
-                    jnp.zeros((size,), dtype=jnp.int32))
+            return jax.tree.map(lambda x: x[:size], initial)
 
         # All-valid parents so the kernel takes its main branch (some processing
         # happens, no refills since next_task_index >= N_total).
@@ -384,23 +409,17 @@ class MCIntegrator(Generic[StateT], abc.ABC):
         N_positions = positions_padded.shape[0]
         # Padding only stabilizes storage shapes; it is not extra work.
         N_total_samples = N_original * n_samples
-        active_buffer_size = min(N_total_samples, max_active_states)
+        active_buffer_size = self._buffer_size(N_total_samples, max_active_states)
 
         accumulated_w = (self._get_accumulator_initial(params, positions_padded, rng_key),
                          jnp.zeros((N_positions, len(WT)), dtype=jnp.int32))
         accumulated_nSteps = jnp.zeros((N_positions,), dtype=jnp.int32)
 
-        init_task_indices = jnp.arange(active_buffer_size, dtype=jnp.int32)
-        active_parent_indices = init_task_indices // n_samples
-
         # Host-side task cursor and live count: one device read per round.
         next_task_index = active_buffer_size
         active_count_int = active_buffer_size
-
-        rng_keys_init = jax.vmap(lambda i: jr.fold_in(rng_key, i))(init_task_indices)
-        active_states = self._get_initial_state(
-            positions_padded[active_parent_indices, :], rng_keys_init,
-            init_trust_region_size, active_buffer_size)
+        active_states, active_parent_indices = self._initial_batch(
+            params, positions_padded, active_buffer_size, n_samples, rng_key, init_trust_region_size)
 
         # Compaction schedule. Walk lengths are highly uneven (random walks
         # have a heavy tail), so during the drain phase a few stragglers can pin

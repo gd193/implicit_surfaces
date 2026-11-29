@@ -25,7 +25,8 @@ def main():
 
     import jax
     import jax.numpy as jnp
-    import matplotlib.pyplot as plt
+    from PIL import Image
+    import numpy as np
     from rayMarcher.camera import Camera
     from rayMarcher.integrator import MaterialIntegrator
     from rayMarcher.materials import Material
@@ -77,7 +78,7 @@ def main():
         if not bool(jnp.all(jnp.isfinite(image))):
             raise RuntimeError("render produced nonfinite colors")
         accumulated = accumulated + image
-        plt.imsave(args.out, jnp.sqrt(jnp.clip(accumulated / (sample_pass + 1), 0., 1.)))
+        Image.fromarray(np.asarray(255 * jnp.sqrt(jnp.clip(accumulated / (sample_pass + 1), 0., 1.)), dtype=np.uint8)).save(args.out)
         print(f"Pass {sample_pass + 1}/{args.passes}: {args.out}", flush=True)
 
 

@@ -6,6 +6,7 @@ domain are not solved (walks started there do not terminate) and show as NaN.
 """
 import sys
 import time
+from textwrap import fill
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -13,12 +14,10 @@ sys.path.insert(0, str(ROOT))
 
 import jax
 import jax.numpy as jnp
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
+from examples import visualization as vis
 import numpy as np
 
-from sphereWalker import WoSIntegrator
+from sphereWalker import WoSIntegrator, WoStIntegrator
 
 OUT = ROOT / "outputs" / "renders" / "wos"
 
@@ -31,7 +30,7 @@ def out_dir(example):
 
 
 def grid2d(lower, upper, n):
-    """(n*n, 2) points of an n x n grid; reshape values to (n, n) for imshow."""
+    """(n*n, 2) points of an n x n grid; reshape values to (n, n) as an image."""
     xs = np.linspace(lower[0], upper[0], n)
     ys = np.linspace(lower[1], upper[1], n)
     X, Y = np.meshgrid(xs, ys)  # image[row=y, col=x]
@@ -39,25 +38,37 @@ def grid2d(lower, upper, n):
 
 
 def solve(surface, g, points, *, source=None, params=None, n_walks=256, eps=1e-3,
-          max_steps=1000, seed=0):
+          max_steps=1000, seed=0, neumann=None, inside=None):
     """WoS estimate at every grid point inside the surface, NaN outside.
 
     Returns (values, seconds): values is (N,) for scalar g, (N, m) for vector g.
     """
-    inside = np.asarray(jax.vmap(lambda x: surface.signed_value(params, x))(points) < 0)
-    zero = lambda x: jnp.asarray(0., x.dtype)
-    solver = WoSIntegrator(surface.empty_sphere, g, source or zero,
-                           dim=points.shape[1], eps=eps, max_steps=max_steps)
-    pts = points[inside]
+    if inside is None:
+        inside = lambda x: surface.signed_value(params, x) < 0
+    mask = np.asarray(jax.vmap(inside)(points))
+    if mask.shape != (len(points),) or mask.dtype != np.bool_:
+        raise ValueError("inside(x) must return one boolean per point")
+    pts = points[mask]
+    if not len(pts):
+        raise ValueError("no solve points inside the domain; check the grid extent and resolution")
+    source_fn = source if source is not None else lambda x: jnp.asarray(0., x.dtype)
+    inputs = (surface.empty_sphere, g, source_fn, points.shape[1])
+    batch_options = {}
+    if neumann is None:
+        solver = WoSIntegrator(*inputs, eps=eps, max_steps=max_steps)
+    else:
+        outer, outer_params = neumann
+        solver = WoStIntegrator(*inputs, neumann_surface=outer, eps=eps, max_steps=max_steps)
+        batch_options["neumann_params"] = outer_params
     options = dict(init_trust_region_size=1., n_samples=n_walks, steps_between_refill=16,
                    max_active_states=min(pts.shape[0] * n_walks, 1 << 20), jit_buck_size=1024)
     start = time.perf_counter()
-    w = solver.integrate_batch(params, pts, jax.random.PRNGKey(seed), **options).w
+    w = solver.integrate_batch(params, pts, jax.random.PRNGKey(seed), **options, **batch_options).w
     w = np.asarray(jax.block_until_ready(w))
     seconds = time.perf_counter() - start
     w = w[:, 0] if w.shape[1] == 1 else w
     values = np.full((points.shape[0],) + w.shape[1:], np.nan, np.float32)
-    values[inside] = w
+    values[mask] = w
     return values, seconds
 
 
@@ -78,60 +89,52 @@ def plot(name, panels, extent, title, outline=None, name_suffix=None):
     'cmap', 'clim' (vmin, vmax), 'quiver' (U, V), 'streams' (X, Y, U, V).
     outline: (X, Y, field) drawn as the zero contour on every panel.
     """
-    fig, axes = plt.subplots(1, len(panels), figsize=(4.6 * len(panels), 4.2),
-                             squeeze=False, constrained_layout=True)
-    for ax, panel in zip(axes[0], panels):
-        vmin, vmax = panel.get("clim", (None, None))
-        img = ax.imshow(panel["image"], origin="lower", extent=extent,
-                        cmap=panel.get("cmap", "viridis"), vmin=vmin, vmax=vmax)
-        fig.colorbar(img, ax=ax, shrink=0.85)
-        if "quiver" in panel:
-            U, V = panel["quiver"]
-            n = U.shape[0]
-            step = max(n // 20, 1)
-            X, Y = np.meshgrid(np.linspace(extent[0], extent[1], n),
-                               np.linspace(extent[2], extent[3], n))
-            ax.quiver(X[::step, ::step], Y[::step, ::step], U[::step, ::step],
-                      V[::step, ::step], color="white", width=0.004)
-        if "streams" in panel:
-            X, Y, U, V = panel["streams"]
-            ax.streamplot(X, Y, U, V, color="white", density=1.2, linewidth=0.7)
-        if outline is not None:
-            ax.contour(*outline, levels=[0.], colors="black", linewidths=1.)
-        ax.set_title(panel["title"])
-        ax.set_aspect("equal")
-        ax.set_xlim(extent[0], extent[1])
-        ax.set_ylim(extent[2], extent[3])
-    fig.suptitle(title)
     path = out_dir(name) / f"{name_suffix or name}.png"
-    fig.savefig(path, dpi=120)
-    plt.close(fig)
+    with vis.plotter((1, len(panels)), (560 * len(panels), 520)) as p:
+        for i, panel in enumerate(panels):
+            p.subplot(0, i)
+            label = panel["title"]
+            vis.add_field(p, panel["image"], extent, label, cmap=panel.get("cmap", "viridis"),
+                          clim=panel.get("clim"))
+            if "quiver" in panel:
+                u, v = panel["quiver"]
+                grid = vis.image_grid(u.shape, extent)
+                step = max(1, min(u.shape) // 20)
+                points = grid.points.reshape(*u.shape, 3)[::step, ::step].reshape(-1, 3)
+                vec = np.stack([u, v], -1)[::step, ::step].reshape(-1, 2)
+                vis.add_arrows(p, points, vec, grid.length * .035, color="white")
+            if "streams" in panel:
+                _, _, u, v = panel["streams"]
+                vis.add_streamlines(p, u, v, extent)
+            if outline is not None:
+                x, y, field = outline
+                edge = vis.contour(field, (x.min(), x.max(), y.min(), y.max()))
+                if edge.n_points:
+                    p.add_mesh(edge, color="black")
+            if i == 0:
+                p.add_text(fill(title, 58), font_size=10, color="black")
+            vis.xy_view(p)
+        p.screenshot(path)
     print(f"saved {path.relative_to(ROOT)}")
     return path
 
 
-def solve_volume(name, surface, g, lower, upper, n, *, params=None, **solve_kwargs):
-    """Solve on an n^3 grid over the box [lower, upper] and save
-    outputs/renders/wos/<name>/volume.npz with arrays indexed [ix, iy, iz]:
-
-      values  (n, n, n) or (n, n, n, m), NaN outside the domain
-      sdf     (n, n, n) surface field (negative inside)
-      lower, upper, plus walk metadata.
-    """
-    axes = [np.linspace(lower[i], upper[i], n) for i in range(3)]
-    grid = np.stack(np.meshgrid(*axes, indexing="ij"), -1).reshape(-1, 3)
+def solve_grid(name, surface, g, lower, upper, n, *, params=None, **solve_kwargs):
+    """Save a regular scalar or vector field, with spatial axes in coordinate order."""
+    dimension = len(lower)
+    shape = (n,) * dimension
+    axes = [np.linspace(lo, hi, n) for lo, hi in zip(lower, upper)]
+    grid = np.stack(np.meshgrid(*axes, indexing="ij"), -1).reshape(-1, dimension)
     points = jnp.asarray(grid, jnp.float32)
     values, seconds = solve(surface, g, points, params=params, **solve_kwargs)
-    sdf = np.asarray(jax.vmap(lambda x: surface.signed_value(params, x))(points))
+    values = values.reshape(shape + values.shape[1:])
+    field = np.asarray(jax.vmap(lambda x: surface.signed_value(params, x))(points)).reshape(shape)
     path = volume_path(name)
-    np.savez_compressed(path, values=values.reshape((n, n, n) + values.shape[1:]),
-                        sdf=sdf.reshape(n, n, n), lower=np.asarray(lower, np.float32),
+    np.savez_compressed(path, values=values, sdf=field, lower=np.asarray(lower, np.float32),
                         upper=np.asarray(upper, np.float32), seconds=seconds,
                         n_walks=solve_kwargs.get("n_walks", 256))
-    inside = int(np.sum(sdf < 0))
-    print(f"solved {name}: {n}^3 grid, {inside} inside points, {seconds:.1f}s -> "
-          f"{path.relative_to(ROOT)}")
-    return path
+    print(f"solved {name}: grid {shape}, {seconds:.1f}s -> {path.relative_to(ROOT)}")
+    return values
 
 
 def volume_path(name):
@@ -157,53 +160,44 @@ def plot_bc(name, field, g, extent, *, params=None, source=None, info=(), labels
     colored by norm(g) for vector g), the source f as background when given,
     optional text labels [(xy, text)], and an info box (PDE, data).
     """
-    from matplotlib.collections import LineCollection
     xs, ys = np.linspace(extent[0], extent[1], n), np.linspace(extent[2], extent[3], n)
     X, Y = np.meshgrid(xs, ys)
     pts = jnp.asarray(np.stack([X.ravel(), Y.ravel()], 1), jnp.float32)
     sdf = np.asarray(jax.vmap(lambda x: field(params, x))(pts)).reshape(n, n)
-    fig, ax = plt.subplots(figsize=(7.4, 6.2), constrained_layout=True)
-    if source is not None:
-        f = np.where(sdf < 0, np.asarray(jax.vmap(source)(pts)).reshape(n, n), np.nan)
-        lim = float(np.nanmax(np.abs(f))) or 1.
-        img = ax.imshow(f, origin="lower", extent=extent, cmap="RdBu_r", vmin=-lim, vmax=lim)
-        fig.colorbar(img, ax=ax, shrink=0.8, label="source f")
-    else:
-        ax.contourf(X, Y, sdf, levels=[sdf.min() - 1., 0.], colors=["#ececec"])
-    segments = [s for s in ax.contour(X, Y, sdf, levels=[0.], alpha=0.).allsegs[0] if len(s) > 1]
-    values = [np.asarray(jax.vmap(g)(jnp.asarray(s, jnp.float32))) for s in segments]
-    flat = np.concatenate([v.reshape(len(v), -1) for v in values])
-    if values[0].ndim == 1 and np.ptp(flat) < 1e-9:  # constant data: plain line, value in legend
-        for k, s in enumerate(segments):
-            ax.plot(s[:, 0], s[:, 1], color="black", lw=4, label=f"g = {flat[0, 0]:g}" if k == 0 else None)
-        ax.legend(loc="lower right")
-    elif values[0].ndim == 1:  # scalar data: thick boundary colored by g
-        lines = np.concatenate([np.stack([s[:-1], s[1:]], 1) for s in segments])
-        colors = np.concatenate([(v[:-1] + v[1:]) / 2 for v in values])
-        collection = LineCollection(lines, array=colors, cmap=cmap, linewidths=6)
-        ax.add_collection(collection)
-        fig.colorbar(collection, ax=ax, shrink=0.8, label="Dirichlet data g on boundary")
-    else:  # vector data: boundary line plus arrows colored by norm(g)
-        for s in segments:
-            ax.plot(s[:, 0], s[:, 1], color="gray", lw=1.)
-        pts_b, vec = np.concatenate(segments), np.concatenate(values)
-        step = max(len(pts_b) // 40, 1)
-        q = ax.quiver(pts_b[::step, 0], pts_b[::step, 1], vec[::step, 0], vec[::step, 1],
-                      np.linalg.norm(vec[::step], axis=1), cmap=cmap, width=0.009,
-                      edgecolor="black", linewidth=0.4, zorder=3)
-        fig.colorbar(q, ax=ax, shrink=0.8, label="norm of Dirichlet data g")
-    for xy, text in labels:
-        ax.annotate(text, xy, ha="center", va="center", fontsize=9,
-                    bbox=dict(boxstyle="round", fc="white", ec="gray", alpha=0.9))
-    ax.text(0.02, 0.98, "\n".join(info), transform=ax.transAxes, va="top", ha="left", fontsize=9,
-            bbox=dict(boxstyle="round", fc="white", ec="black", alpha=0.9))
-    ax.set_xlim(extent[0], extent[1])
-    ax.set_ylim(extent[2], extent[3])
-    ax.set_aspect("equal")
-    ax.set_title(f"{name}: boundary conditions")
+    edge = vis.contour(sdf, extent)
     path = out_dir(name) / "bc.png"
-    fig.savefig(path, dpi=120)
-    plt.close(fig)
+    with vis.plotter(size=(1000, 850)) as p:
+        if source is not None:
+            f = np.where(sdf < 0, np.asarray(jax.vmap(source)(pts)).reshape(n, n), np.nan)
+            lim = float(np.nanmax(np.abs(f))) or 1.
+            vis.add_field(p, f, extent, "source f", cmap="RdBu_r", clim=(-lim, lim))
+        else:
+            domain = vis.image_grid(sdf.shape, extent)
+            domain["sdf"] = sdf.ravel()
+            interior = domain.clip_scalar(scalars="sdf", value=0.)
+            if interior.n_cells:
+                p.add_mesh(interior, color="#ececec", lighting=False)
+        if edge.n_points:
+            values = np.asarray(jax.vmap(g)(jnp.asarray(edge.points[:, :2], jnp.float32)))
+            if values.ndim == 1 and np.ptp(values) > 1e-9:
+                edge["Dirichlet data g"] = values
+                p.add_mesh(edge, scalars="Dirichlet data g", cmap=cmap, line_width=5,
+                           scalar_bar_args={"color": "black"})
+            else:
+                p.add_mesh(edge, color="black", line_width=3)
+                if values.ndim == 1:
+                    info = [*info, f"g = {values[0]:g} on the boundary"]
+                else:
+                    step = max(1, edge.n_points // 40)
+                    vis.add_arrows(p, edge.points[::step], values[::step], edge.length * .07, cmap=cmap)
+        if labels:
+            p.add_point_labels([(x, y, 0.) for (x, y), _ in labels], [s for _, s in labels],
+                               show_points=False, always_visible=True, text_color="black",
+                               shape_color="white")
+        p.add_text("\n".join([f"{name}: boundary conditions", *info]), font_size=11, color="black")
+        vis.xy_view(p)
+        p.reset_camera(bounds=(*extent, 0., 0.))
+        p.screenshot(path)
     print(f"saved {path.relative_to(ROOT)}")
 
 
@@ -230,15 +224,3 @@ def compare_panels(name, u, exact, n, exact_title, cmap="viridis", exact_extra=N
     exact_panel.update(exact_extra or {})
     error_panel = {"title": f"|error|  (max {max_err:.3f})", "image": square(err), "cmap": "magma"}
     return [est_panel, exact_panel, error_panel], max_err
-
-
-def volume_stages(name):
-    """--solve / --render handling for volume examples: returns (solve, render).
-    Default: solve only if no saved volume exists, then render."""
-    import argparse
-    parser = argparse.ArgumentParser(description=f"{name}: solve the volume, then plot and render")
-    parser.add_argument("--solve", action="store_true", help="force a new solve")
-    parser.add_argument("--render", action="store_true", help="render the saved volume only")
-    args = parser.parse_args()
-    solve_now = args.solve or not (args.render or volume_path(name).exists())
-    return solve_now, (not args.solve) or args.render

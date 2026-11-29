@@ -1,8 +1,8 @@
 """Train a small Softplus MLP on a twisted torus; save a portable NPZ checkpoint.
 
 The target is the original notebooks' twisted field (not an exact SDF after
-warping). The loader is also a factory for render_orbit.py:
-  --surface scripts/train_twisted_torus.py:load_surface
+warping). The example surface factory also works with render_orbit.py:
+  --surface examples.geometry:twisted_torus
   --surface-kwargs '{"checkpoint":"assets/models/twisted_torus_twist10_softplus_64k.npz"}'
 """
 from __future__ import annotations
@@ -57,13 +57,12 @@ def twisted_torus(x, major=0.5, minor=0.2, twist=5.):
     return jnp.sqrt(radial*radial + v*v) - minor
 
 
-def load_surface(checkpoint: str, use_warp: bool = True):
-    """Load a frozen checkpoint into the Taylor-bounded surface interface."""
+def load_field(checkpoint):
+    """Restore the scalar Softplus field independently of its query implementation."""
     import jax
     import jax.numpy as jnp
     import numpy as np
     jax.config.update('jax_default_matmul_precision', 'highest')
-    from surfaces.implicit.jnp_bounded import jnpboundedImplicit
     with np.load(checkpoint, allow_pickle=False) as data:
         metadata = json.loads(str(data['metadata']))
         weights = tuple((jnp.asarray(data[f'w{i}']), jnp.asarray(data[f'b{i}']))
@@ -79,9 +78,7 @@ def load_surface(checkpoint: str, use_warp: bool = True):
         for w, b in affine[:-1]:
             x = jax.nn.softplus(x @ w + b)
         return x @ affine[-1][0] + affine[-1][1]
-    surface = jnpboundedImplicit(fn=field, dim=3, level_set=0.,
-                                 autobounds_max_degree=2, use_warp=use_warp)
-    return surface, None
+    return field
 
 
 def main() -> None:

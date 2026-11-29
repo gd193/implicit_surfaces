@@ -24,7 +24,7 @@ Render a 36-frame normal-shaded orbit (generated outputs in `outputs/` stay giti
 ```sh
 XLA_FLAGS=--xla_gpu_enable_triton_gemm=true XLA_PYTHON_CLIENT_PREALLOCATE=false \
 WARP_CACHE_PATH=/tmp/warp-cache python scripts/render_orbit.py --device gpu \
-  --surface scripts/train_twisted_torus.py:load_surface \
+  --surface examples.geometry:twisted_torus \
   --surface-kwargs '{"checkpoint":"assets/models/twisted_torus_twist10_softplus_64k.npz"}' \
   --width 1080 --height 1080 --frames 36 --fps 12 --samples 2 \
   --max-active-states 4096 --radius 2.5 --height-offset 0.6 \

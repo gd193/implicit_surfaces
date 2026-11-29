@@ -30,9 +30,10 @@ class FirstBallGradientMixin:
     is a fixed local value c subtracted from the continuation; it must
     broadcast to the boundary value shape. Since E[n] = 0 any c keeps the
     estimate unbiased; a stochastic pilot must be independent of the current
-    directions. mirror_first_sphere negates the first-sphere draw, so two
-    solves with the same key form an antithetic pair sharing the local source
-    integral. gradient_source_samples counts first-ball source draws per walk;
+    directions. With paired=True, each start launches two continuations in
+    opposite directions with the same continuation key and first-ball source
+    integral. n_samples counts legs and must be even. max_active_states must
+    fit two legs. gradient_source_samples counts draws per first ball;
     source_samples independently counts continuation draws.
 
     Subclasses set `_gradient_state_cls` to the base state plus
@@ -42,13 +43,13 @@ class FirstBallGradientMixin:
     _gradient_state_cls: type
 
     def __init__(self, *args, control_fn=None, control_takes_params=False,
-                 mirror_first_sphere=False, gradient_source_samples: int = 1, **kwargs):
+                 paired=False, gradient_source_samples: int = 1, **kwargs):
         super().__init__(*args, **kwargs)
         self.gradient_source_samples = check_int('gradient_source_samples', gradient_source_samples)
         self.control_fn = control_fn
         # A dynamic pilot travels with problem parameters, never a mutable JIT closure.
         self.control_takes_params = control_takes_params
-        self.mirror_first_sphere = mirror_first_sphere
+        self._lanes_per_start = 2 if paired else 1
 
     def _get_initial_state(self, positions, keys, init_tr, buffer_size):
         base = super()._get_initial_state(positions, keys, init_tr, buffer_size)
@@ -63,10 +64,36 @@ class FirstBallGradientMixin:
             grad_source=jnp.zeros((buffer_size,) + shape + (self.dim,), dtype),
         )
 
-    def _first_sphere_direction(self, key, dtype):
-        """Continuation direction; a paired estimator may negate only this draw."""
-        direction = self.sphere_sampling_fn(key, dtype=dtype)
-        return -direction if self.mirror_first_sphere else direction
+    def _launch_states(self, params, positions, keys, init_tr):
+        states = super()._launch_states(params, positions, keys, init_tr)
+        if self._lanes_per_start == 1:
+            return states
+
+        problem = self._problem_params(params)
+
+        def start_pair(state):
+            def geometry(state):
+                query = self.empty_sphere(problem, state.position, state.trust_region_size)
+                return self._first_ball_geometry(params, state, query)
+
+            def stalled(carry):
+                _, (status, radius, _) = carry
+                return (status == WT.ACTIVE) & (radius == 0)
+
+            def retry(carry):
+                state, (_, _, next_tr) = carry
+                state = state._replace(nSteps=state.nSteps + 1,
+                                       trust_region_size=jnp.asarray(next_tr, state.position.dtype),
+                                       rng_key=jr.split(state.rng_key, 4)[-1])
+                return state, geometry(state)
+
+            state, ball = jax.lax.while_loop(stalled, retry, (state, geometry(state)))
+            plan = self._first_step_plan(params, state, ball, paired=True)
+            return self._run_plan(problem, state, *plan)
+
+        forward, reverse = jax.vmap(start_pair)(states)
+        return jax.tree.map(lambda a, b: jnp.stack((a, b), axis=1).reshape((-1,) + a.shape[1:]),
+                            forward, reverse)
 
     def _control(self, params, state):
         if self.control_fn is None:
@@ -79,19 +106,23 @@ class FirstBallGradientMixin:
         check_broadcast(control.shape, state.w.shape, 'Control')
         return control
 
-    def _first_step_plan(self, params, state, query):
-        """The first-ball step as a (point, finish) plan; see `_continuation_plan`."""
+    def _first_ball_geometry(self, params, state, query):
         radius, clearance_valid, next_tr = self._first_ball_clearance(params, state, query)
         status = walker_status(state, query.residual, radius, next_tr, self.eps, self.max_steps)
         # The gradient needs one ball around the start point.
         status = jnp.where(~clearance_valid | (status == WT.BOUNDARY_HIT), WT.INVALID, status)
+        return status, radius, next_tr
+
+    def _first_step_plan(self, params, state, ball, *, paired=False):
+        """Sample one first ball and construct its outgoing walker state(s)."""
+        status, radius, next_tr = ball
         active = status == WT.ACTIVE
         advance = active & (radius > 0)
         step_radius = jnp.where(advance, radius, 0.0)
         dtype = state.position.dtype
         problem = self._problem_params(params)
         sphere_key, source_key, direction_key, next_key = jr.split(state.rng_key, 4)
-        direction = self._first_sphere_direction(sphere_key, dtype)
+        direction = self.sphere_sampling_fn(sphere_key, dtype=dtype)
 
         def draw(kr, kd):
             t = unit_interval(kr, dtype)
@@ -126,7 +157,12 @@ class FirstBallGradientMixin:
                 status=status,
                 done_flag=status != WT.ACTIVE,
             )
-            return finish_step(state, updated)
+            forward = finish_step(state, updated)
+            if paired:
+                reverse = updated._replace(position=state.position - step_radius * direction,
+                                           grad_weight=-updated.grad_weight)
+                return forward, finish_step(state, reverse)
+            return forward
 
         return point, finish
 
@@ -138,7 +174,8 @@ class FirstBallGradientMixin:
         # repeat the (possibly expensive) Dirichlet query.
         problem = self._problem_params(params)
         query = self.empty_sphere(problem, state.position, state.trust_region_size)
-        first_point, first_finish = self._first_step_plan(params, state, query)
+        ball = self._first_ball_geometry(params, state, query)
+        first_point, first_finish = self._first_step_plan(params, state, ball)
         walk_point, walk_finish = self._continuation_plan(params, state, query)
         if first_point is not None and walk_point is not None:
             # Each lane needs only its own branch's single source draw, so the
@@ -157,8 +194,10 @@ class FirstBallGradientMixin:
         # newly need it before the next refill. Masked steps run only while
         # such a lane remains; the rest of the block runs continuation-only
         # steps (the same states as the masked step).
-        step = jax.vmap(self.step, in_axes=(None, 0))
         continuation = jax.vmap(super().step, in_axes=(None, 0))
+        if self._lanes_per_start == 2:
+            return jax.lax.fori_loop(0, steps, lambda _, t: continuation(params, t), states, unroll=unroll)
+        step = jax.vmap(self.step, in_axes=(None, 0))
         states = step(params, states)
         if steps == 1:
             return states

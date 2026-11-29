@@ -345,9 +345,9 @@ def test_wos_gradient_step_block_skips_first_ball_after_step_zero():
     first_steps = []
 
     class Counting(WoSGradientIntegrator):
-        def _first_step_plan(self, params, state, query):
+        def _first_step_plan(self, params, state, ball):
             jax.debug.callback(lambda: first_steps.append(1))
-            return super()._first_step_plan(params, state, query)
+            return super()._first_step_plan(params, state, ball)
 
     integrator = Counting(surface.empty_sphere, _quadratic, lambda x: jnp.asarray(-4.0, x.dtype), 2,
                           max_steps=256, eps=1e-3)
@@ -391,18 +391,14 @@ def test_wos_gradient_mirrored_pair_with_parameterized_control_and_source_draws(
     surface, params = _unit_disk()
     params = {**params, "shift": jnp.float32(0.5)}
 
-    def make(mirror):
-        return WoSGradientIntegrator(
-            surface.empty_sphere, _quadratic, lambda x: jnp.asarray(-4.0, x.dtype), 2,
-            max_steps=256, eps=1e-3, source_samples=2,
-            control_fn=lambda p, x: _quadratic(x) + p["shift"], control_takes_params=True,
-            mirror_first_sphere=mirror, gradient_source_samples=4)
-
+    integrator = WoSGradientIntegrator(
+        surface.empty_sphere, _quadratic, lambda x: jnp.asarray(-4.0, x.dtype), 2,
+        max_steps=256, eps=1e-3, source_samples=2,
+        control_fn=lambda p, x: _quadratic(x) + p["shift"], control_takes_params=True,
+        paired=True, gradient_source_samples=4)
     key = jr.PRNGKey(23)
-    plain = _gradient_solve(make(False), params, key, 4096)
-    mirrored = _gradient_solve(make(True), params, key, 4096)
-    np.testing.assert_allclose((plain.w[:, 0] + mirrored.w[:, 0]) / 2,
-                               _quadratic_gradient(_GRADIENT_POINTS), atol=0.15)
+    paired = _gradient_solve(integrator, params, key, 8192)
+    np.testing.assert_allclose(paired.w[:, 0], _quadratic_gradient(_GRADIENT_POINTS), atol=0.15)
 
     with pytest.raises(ValueError, match="gradient_source_samples"):
         WoSGradientIntegrator(surface.empty_sphere, _quadratic, _quadratic, 2, gradient_source_samples=0)
@@ -599,7 +595,7 @@ def test_mc_integrator_direct_subclass_refills_without_pde_callbacks(make_key):
     points = jnp.array([[0.0, 0.0], [1.0, 0.0], [-2.0, 0.5]], jnp.float32)
     n_samples = 256
     # Few lanes and a step block that does not divide the sample length, so
-    # refills land mid-block and the generic _refill_state is exercised.
+    # refills land mid-block and the generic refill path is exercised.
     options = dict(init_trust_region_size=1.0, n_samples=n_samples, steps_between_refill=2,
                    max_active_states=32, jit_buck_size=2, n_compactions=2, refill_rounds=3)
     details = integrator.integrate_batch(None, points, make_key(50), return_details=True, **options)
@@ -653,7 +649,8 @@ def test_wos_gradient_masked_step_evaluates_source_once_per_lane():
     def unfused(p, s):
         problem = integrator._problem_params(p)
         query = integrator.empty_sphere(problem, s.position, s.trust_region_size)
-        first = integrator._run_plan(problem, s, *integrator._first_step_plan(p, s, query))
+        ball = integrator._first_ball_geometry(p, s, query)
+        first = integrator._run_plan(problem, s, *integrator._first_step_plan(p, s, ball))
         walked = integrator._run_plan(problem, s, *integrator._continuation_plan(p, s, query))
         is_first = ~jnp.any(s.grad_weight != 0)
         return jax.tree.map(lambda a, b: jnp.where(is_first, a, b), first, walked)
@@ -674,10 +671,10 @@ def test_wos_gradient_step_block_leaves_masked_path_after_stall_recovers():
         return residual, jnp.where(stall, 0.0, radius), jnp.where(stall, 0.5, next_tr)
 
     class Counting(WoSGradientIntegrator):
-        def _first_step_plan(self, params, state, query):
+        def _first_step_plan(self, params, state, ball):
             jax.debug.callback(
                 lambda x: first_steps.append(np.asarray(x).reshape(-1, 2).shape[0]), state.position)
-            return super()._first_step_plan(params, state, query)
+            return super()._first_step_plan(params, state, ball)
 
     integrator = Counting(stalling, _quadratic, lambda x: jnp.asarray(-4.0, x.dtype), 2,
                           max_steps=256, eps=1e-3)
@@ -888,51 +885,79 @@ def test_wost_independent_source_ray_distance_out_of_bounds_is_invalid(bad_dista
     np.testing.assert_array_equal(out.status, WT.INVALID)
 
 
-def _fluid_solve(**overrides):
-    from examples.fluids.dirichlet import make_dirichlet_gradient_solve
-
-    sphere = lambda p, x, tr: (jnp.linalg.norm(x) - 1., 1. - jnp.linalg.norm(x), tr)
-    solve = make_dirichlet_gradient_solve(
-        sphere, lambda x: x * x, lambda x: jnp.zeros(3, x.dtype), dim=3,
-        max_steps=64, gradient_source_samples=1, eps=1e-3)
-    options = dict(return_details=True, max_active_states=8, steps_between_refill=4,
-                   n_compactions=0, jit_buck_size=4)
-    options.update(overrides)
-    return solve, options
-
-
-def test_fluid_pairs_invalid_starts_typed_keys_and_x64_refill_rounds():
-    solve, options = _fluid_solve()
-    # Interior, exact boundary, and a zero-radius (undecided) start.
-    points = jnp.array([[0.1, 0.2, 0.3], [1.0, 0.0, 0.0], [0.0, 0.5, 0.0]], jnp.float32)
-    walks = 8
-    raw = solve(None, points[:2], jr.PRNGKey(74), 1., walks, **options)
-    assert int(raw.successful_samples[0]) > 0
-    assert int(raw.successful_samples[1]) == 0
-    assert int(raw.termination_counts[1, WT.INVALID]) == walks
-    assert int(raw.termination_counts[1].sum()) == walks
-    assert float(raw.nSteps[1]) == 0.0
-    np.testing.assert_array_equal(raw.contribution_sum[1], 0.0)
-
-    from examples.fluids.dirichlet import make_dirichlet_gradient_solve
-    undecided = lambda p, x, tr: (jnp.asarray(-0.5, x.dtype), jnp.zeros((), x.dtype), tr)
-    stalled = make_dirichlet_gradient_solve(
-        undecided, lambda x: x * x, lambda x: jnp.zeros(3, x.dtype), dim=3,
-        max_steps=64, gradient_source_samples=1, eps=1e-3)
-    details = stalled(None, points[2:], jr.PRNGKey(74), 1., walks, **options)
-    assert int(details.successful_samples[0]) == 0
-    assert int(details.termination_counts[0, WT.INVALID]) == walks
-
-    # A typed Threefry key gives the same streams as the raw key.
-    typed = solve(None, points[:2], jr.key(74), 1., walks, **options)
-    for a, b in zip(jax.tree.leaves(typed), jax.tree.leaves(raw)):
-        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
-
+def test_paired_gradient_uses_both_legs_and_reports_invalid_starts():
+    sphere = sdfImplicit(fn=sphere_sdf, dim=3)
+    params = {"center": jnp.zeros(3), "radius": 1.}
+    # At the center both legs hit the unit sphere after one step. A constant
+    # vector boundary cancels exactly only if the two directions are mirrored.
+    gradient = WoSGradientIntegrator(sphere.empty_sphere, jnp.ones_like, jnp.zeros_like, 3,
+                                     paired=True, max_steps=8)
+    points = jnp.array([[0., 0., 0.], [1., 0., 0.]], jnp.float32)
+    options = dict(init_trust_region_size=1., n_samples=8, max_active_states=4,
+                   steps_between_refill=4, jit_buck_size=4, n_compactions=0)
     with jax.enable_x64(True):
-        solve, options = _fluid_solve(refill_rounds=2, max_active_states=4)
-        out = solve(None, points[:1], jr.PRNGKey(75), 1., 16, **options)
-        assert int(out.successful_samples[0]) > 0
-        assert out.termination_counts.dtype == jnp.int32
+        raw = gradient.integrate_batch(params, points, jr.PRNGKey(74), return_details=True, refill_rounds=2, **options)
+        typed = gradient.integrate_batch(params, points, jr.key(74), return_details=True, refill_rounds=2, **options)
+    for a, b in zip(raw, typed):
+        np.testing.assert_array_equal(a, b)
+    np.testing.assert_allclose(raw.contribution_sum, 0., atol=1e-5)
+    np.testing.assert_array_equal(raw.successful_samples, [8, 0])
+    np.testing.assert_array_equal(raw.termination_counts[:, WT.INVALID], [0, 8])
+    np.testing.assert_array_equal(raw.termination_counts.sum(axis=1), 8)
+
+
+def test_paired_launch_samples_source_once_after_stalled_first_ball():
+    surface, params = _unit_disk()
+    draws = []
+
+    def clearance(p, x, tr):
+        residual, radius, next_tr = surface.empty_sphere(p, x, tr)
+        stall = (tr >= 1.) & (x[0] > 0)
+        return residual, jnp.where(stall, 0., radius), jnp.where(stall, .5, next_tr)
+
+    def source(x):
+        jax.debug.callback(lambda v: draws.append(np.asarray(v)), x)
+        return x
+
+    gradient = WoSGradientIntegrator(clearance, jnp.zeros_like, source, 2, paired=True,
+                                     gradient_source_samples=3)
+    points = jnp.asarray(_GRADIENT_POINTS)
+    states = gradient._launch_batch(params, points, jnp.arange(2), jr.key(21), 1.)
+    jax.block_until_ready(states)
+    jax.effects_barrier()
+    assert np.asarray(draws).reshape(-1, 2).shape[0] == 2 * 3
+    np.testing.assert_allclose((states.position[::2] + states.position[1::2]) / 2, points, atol=1e-7)
+    np.testing.assert_array_equal(states.nSteps, [2, 2, 1, 1])
+    np.testing.assert_array_equal(states.grad_weight[::2], -states.grad_weight[1::2])
+    np.testing.assert_array_equal(states.grad_source[::2], states.grad_source[1::2])
+    keys = jr.key_data(states.rng_key)
+    np.testing.assert_array_equal(keys[::2], keys[1::2])
+
+
+def test_paired_star_refills_and_compacts_with_independent_leg_terminations():
+    _, gradient, params, neumann = _annulus_solvers(lambda x: jnp.ones((), x.dtype))
+    paired = WoStGradientIntegrator(gradient.empty_sphere, _quadratic, lambda x: 1., 2,
+                                    neumann_surface=gradient.neumann_surface, paired=True, max_steps=20,
+                                    truncate=True)
+    points = jnp.asarray(_ANNULUS_POINTS)
+    options = dict(init_trust_region_size=1., n_samples=16, neumann_params=neumann,
+                   steps_between_refill=3, jit_buck_size=2, return_details=True)
+    key = jr.key(75)
+    def solve(**scheduler):
+        return paired.integrate_batch(params, points, key, **(options | scheduler))
+
+    full = solve(max_active_states=32)
+    small = solve(max_active_states=5, n_compactions=3, refill_rounds=3)
+    np.testing.assert_allclose(small.contribution_sum, full.contribution_sum, atol=1e-5, rtol=1e-5)
+    for field in ('successful_samples', 'nSteps', 'termination_counts'):
+        np.testing.assert_array_equal(getattr(full, field), getattr(small, field))
+    np.testing.assert_array_equal(small.successful_samples, 16)
+    counts = np.asarray(small.termination_counts).sum(axis=0)
+    assert counts[WT.BOUNDARY_HIT] > 0 and counts[WT.MAX_STEPS] > 0
+    with pytest.raises(ValueError, match='n_samples'):
+        solve(n_samples=3)
+    with pytest.raises(ValueError, match='max_active_states'):
+        solve(max_active_states=1)
 
 
 def test_re_review_edge_cases_multidraw_python_scalar_simultaneous_stall_and_int_draws():

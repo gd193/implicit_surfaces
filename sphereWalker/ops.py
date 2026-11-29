@@ -142,19 +142,6 @@ def first_ball_source_weight(dim, radius, unit_radius, ball_direction, source):
             * (radius * (1.0 - unit_radius ** dim)) * ball_direction)
 
 
-def get_scatter_fn(free_indices: jnp.ndarray, is_valid_mask: jnp.ndarray):
-    """Reset freed slots, then write new tasks into the valid ones.
-
-    Invalid tasks target the buffer length, which the scatter drops; no
-    problem size enters the kernel, so it is reused across sample counts.
-    """
-    def scatter(arr, val, reset_value):
-        arr = arr.at[free_indices].set(reset_value, mode='drop')
-        target_indices = jnp.where(is_valid_mask, free_indices, arr.shape[0])
-        return arr.at[target_indices].set(val, mode='drop')
-    return scatter
-
-
 def create_zero_buffer(leaf_array: jnp.ndarray, buffer_size: int) -> jnp.ndarray:
     """leaf_array.shape (1, *D) -> zeros of shape (buffer_size, *D)."""
     return jnp.zeros((buffer_size,) + leaf_array.shape[1:], dtype=leaf_array.dtype)

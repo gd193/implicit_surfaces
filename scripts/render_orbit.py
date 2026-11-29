@@ -10,20 +10,17 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
-from contextlib import contextmanager
-import importlib
-import importlib.util
-import json
 import math
 import os
 from pathlib import Path
 import sys
-import shutil
-import subprocess
 import tempfile
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+
+from utils.video import video_writer
 
 
 @dataclass(frozen=True)
@@ -142,7 +139,7 @@ def render_orbit(surface: Any, params: Any, output: str | Path,
     fd, temporary = tempfile.mkstemp(prefix='.orbit-', suffix=output.suffix.lower(), dir=output.parent)
     os.close(fd)
     try:
-        with video_writer(Path(temporary), config) as append_frame:
+        with video_writer(Path(temporary), (config.width, config.height), config.fps, config.ffmpeg) as append_frame:
             for frame in range(config.frames):
                 renderer.camera = camera(frame)
                 accumulated = np.zeros((config.height, config.width, 3), dtype=np.float32)
@@ -166,81 +163,10 @@ def render_orbit(surface: Any, params: Any, output: str | Path,
     return output
 
 
-@contextmanager
-def video_writer(path: Path, config: OrbitConfig):
-    """Pillow buffers GIF frames; FFmpeg streams MP4 frames through stdin."""
-    if path.suffix == '.gif':
-        from PIL import Image
-        frames = []
-        try:
-            yield lambda pixels: frames.append(Image.fromarray(pixels))
-            frames[0].save(path, save_all=True, append_images=frames[1:],
-                           duration=max(10, round(1000./config.fps/10)*10), loop=0, disposal=2)
-        finally:
-            for frame in frames:
-                frame.close()
-        return
-    executable = shutil.which(config.ffmpeg)
-    if executable is None:
-        raise ValueError('FFmpeg is required for MP4; pass --ffmpeg /path/to/ffmpeg or write a GIF')
-    command = [executable, '-hide_banner', '-loglevel', 'error', '-y',
-               '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{config.width}x{config.height}',
-               '-r', str(config.fps), '-i', 'pipe:0', '-an', '-c:v', 'libx264',
-               '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(path)]
-    with tempfile.TemporaryFile() as errors:
-        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors)
-        try:
-            yield lambda pixels: process.stdin.write(pixels.tobytes())
-            process.stdin.close()
-            if process.wait() != 0:
-                errors.seek(0)
-                raise RuntimeError('FFmpeg failed: '+errors.read().decode(errors='replace'))
-        except BrokenPipeError as exc:
-            process.wait()
-            errors.seek(0)
-            raise RuntimeError('FFmpeg failed: '+errors.read().decode(errors='replace')) from exc
-        finally:
-            if process.poll() is None:
-                process.kill()
-                process.wait()
-            if not process.stdin.closed:
-                process.stdin.close()
-
-
-def load_surface(spec: str, kwargs: dict) -> tuple[Any, Any]:
-    """Load a trusted local Python factory, after device selection."""
-    source, separator, name = spec.rpartition(':')
-    if not separator or not source or not name:
-        raise ValueError('--surface must be module:factory or path.py:factory')
-    if source.endswith('.py'):
-        path = Path(source).expanduser().resolve()
-        module_spec = importlib.util.spec_from_file_location('_orbit_surface', path)
-        if module_spec is None or module_spec.loader is None:
-            raise ValueError(f'cannot load {path}')
-        module = importlib.util.module_from_spec(module_spec)
-        sys.modules[module_spec.name] = module
-        sys.path.insert(0, str(path.parent))
-        try:
-            module_spec.loader.exec_module(module)
-            return getattr(module, name)(**kwargs)
-        finally:
-            sys.path.pop(0)
-    return getattr(importlib.import_module(source), name)(**kwargs)
-
-
-def demo_surface() -> tuple[Any, Any]:
-    """An analytical upright torus for a quick standalone run."""
-    import jax.numpy as jnp
-    from surfaces.implicit.lipschitz import sdfImplicit
-    def field(p, x):
-        return jnp.linalg.norm(jnp.array([jnp.linalg.norm(x[:2])-p['major'], x[2]]))-p['minor']
-    return sdfImplicit(fn=field, dim=3), {'major': 0.55, 'minor': 0.2}
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--surface', help='module:factory or path.py:factory; default is an analytical torus')
-    parser.add_argument('--surface-kwargs', default='{}', help='JSON keyword arguments, e.g. a checkpoint path')
+    from utils.factories import add_factory, factory_value, check_surface
+    add_factory(parser, 'surface')
     parser.add_argument('--device', default='cpu', help='cpu, gpu, or gpu:N; selected before loading the factory')
     parser.add_argument('--ffmpeg', default='ffmpeg', help='FFmpeg executable for MP4 encoding')
     parser.add_argument('--out', type=Path, default=Path('orbit.gif'))
@@ -274,10 +200,9 @@ def main() -> None:
         config = OrbitConfig(**fields, axis=axis, bounds=None if args.no_bounds else (
             (args.bounds[:3], args.bounds[3:]) if args.bounds else OrbitConfig().bounds))
         config.validate()
-        kwargs = json.loads(args.surface_kwargs)
-        if not isinstance(kwargs, dict) or (kwargs and not args.surface):
-            raise ValueError('--surface-kwargs must be a JSON object supplied with --surface')
-        surface, params = load_surface(args.surface, kwargs) if args.surface else demo_surface()
+        from examples.geometry import torus
+        surface, params = check_surface(factory_value(args, "surface", lambda: torus(.55, .2)),
+                                        3, "ray_step", "normal_at")
         print(render_orbit(surface, params, args.out, config))
     except (ValueError, ImportError, AttributeError) as exc:
         parser.error(str(exc))

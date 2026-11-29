@@ -175,7 +175,7 @@ raise if any walks are incomplete. Internal direct `step` calls take
 
 ### Plotted analytical example
 
-Run `examples/wos/wost_annulus.py` to compare an actual 2D WoSt field with
+Run `python -m examples.wost.d2` to compare an actual 2D WoSt field with
 the closed-form solution on `a < r < b`:
 
 ```text
@@ -184,16 +184,22 @@ u(r) = (a² - r²)/4 + (b²/2) log(r/a),   a=0.3, b=1
 ```
 
 ```sh
-python examples/wos/wost_annulus.py --output outputs/renders/wost/annulus
+python -m examples.wost.d2 --output assets/example_results/wost/annulus
 ```
 
 The example saves a PNG/PDF comparison, raw arrays in `annulus_data.npz`, and
 `metrics.json` with errors, sample counts, and termination diagnostics. The
-field uses 512 walks per grid point by default. A separate radial profile uses
-32 independent batches of 512 walks per radius; its error bars are pointwise
+field uses 4,096 walks per interior cell by default. A separate radial profile uses
+64 independent batches of 2,048 walks per radius; its error bars are pointwise
 95% Student-t intervals over batch means. These show sampling uncertainty, not
 the finite-epsilon or floating-point bias. All walks must complete before a
 plot is produced.
+
+Run `python -m examples.wost.d3` for the corresponding spherical shell.
+The radial equation is `(r² u′)′ = −r²`. With the same absorbing inner radius
+and reflecting outer radius, its solution is
+`u(r) = (a² − r²)/6 + (b³/3)(1/a − 1/r)`. Each walk moves in 3D. The map
+shows queries in the equatorial plane, and the profile spans the shell thickness.
 
 ## Gradients
 
@@ -221,9 +227,16 @@ pilot must be fixed independently of the current gradient samples. It reduces
 solution-offset variance; random source/path variance can still grow strongly
 as the first radius shrinks.
 
+With `paired=True`, both gradient integrators resolve the first ball once per
+pair, including zero-clearance retries. The two continuations start in opposite
+directions with the same key and local source estimate. Refill launches whole
+pairs into free slots. Each leg then terminates, compacts and contributes
+individually. Pass an even `n_samples` (total legs per query) and a buffer
+that fits at least two legs.
+
 ## Circle-wave walls with open Neumann ends
 
-The existing `examples/fluids/curved_channel.py` now uses constant Dirichlet
+The existing `examples/fluids/d2/vorticity/curved_channel.py` now uses constant Dirichlet
 streamfunction `+Q/2` on the top wave and `-Q/2` on the bottom wave. Only the
 wave field supplies Dirichlet clearance; `bbox_sdf` supplies the Neumann
 geometry. In this channel the horizontal box edges are outside the fluid,
@@ -232,8 +245,8 @@ impose zero transverse velocity, with horizontal velocity determined by the
 solution rather than a prescribed inlet profile.
 
 ```sh
-JAX_PLATFORMS=cuda XLA_PYTHON_CLIENT_PREALLOCATE=false python -m examples.fluids.curved_channel --solve
-python -m examples.fluids.curved_channel --render
+JAX_PLATFORMS=cuda XLA_PYTHON_CLIENT_PREALLOCATE=false python -m examples.fluids.d2.vorticity curved-channel --solve
+python -m examples.fluids.d2.vorticity curved-channel --render
 ```
 
 A cached harmonic WoSt gradient solve establishes the baseline flow. A

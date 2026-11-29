@@ -11,3 +11,6 @@ dependencies:
   - warp-lang=1.18.0
   - scipy
   - trimesh
+  - pyvista
+  - ffmpeg
+  - pillow
