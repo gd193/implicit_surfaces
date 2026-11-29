@@ -1,0 +1,25 @@
+{
+  "solver": "wos",
+  "dimension": 3,
+  "primitive": "ball",
+  "primitive_parameters": {
+    "center": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "radius": 0.8
+  },
+  "source": 1,
+  "dirichlet_value": 0,
+  "boundary_epsilon": 0.0002,
+  "max_steps": 3000,
+  "seed": 20261019,
+  "points_per_axis": 128,
+  "interior_points": 562104,
+  "walks_per_point": 1024,
+  "dirichlet_hits": 575594496,
+  "device": "NVIDIA GeForce RTX 3090",
+  "seconds_including_compilation": 44.002198192989454,
+  "rmse": 0.0022807343497852624
+}

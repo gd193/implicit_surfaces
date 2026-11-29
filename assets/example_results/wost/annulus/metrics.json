@@ -1,0 +1,47 @@
+{
+  "dimension": 2,
+  "pde": "-Delta u=1; u(a)=0; outward du/dn(b)=0",
+  "inner_radius": 0.3,
+  "outer_radius": 1.0,
+  "epsilon": 0.0002,
+  "dtype": "float64",
+  "devices": [
+    "cuda:0"
+  ],
+  "seed": 20261019,
+  "grid": 384,
+  "map_points": 105388,
+  "map_walks_per_point": 4096,
+  "profile_points": 65,
+  "independent_batches_per_radius": 64,
+  "walks_per_batch": 2048,
+  "map_rmse": 0.004536789742522985,
+  "map_max_absolute_error": 0.019332066885477728,
+  "profile_rmse": 0.0009491370939010137,
+  "profile_max_absolute_error": 0.002444730191973221,
+  "profile_pointwise_95_percent_coverage": 58,
+  "max_absolute_standardized_profile_error": 3.057267110339896,
+  "simultaneous_95_percent_bonferroni_threshold": 3.5306061125670896,
+  "profile_within_simultaneous_sampling_intervals": true,
+  "termination_order": [
+    "active",
+    "dirichlet_hit",
+    "max_steps",
+    "invalid"
+  ],
+  "map_termination_counts": [
+    0,
+    431669248,
+    0,
+    0
+  ],
+  "profile_termination_counts": [
+    0,
+    8519680,
+    0,
+    0
+  ],
+  "map_seconds_including_compilation": 42.6796834601555,
+  "profile_seconds_including_compilation": 2.346974688116461,
+  "uncertainty": "Student-t 95% pointwise CIs across independent batch means; excludes epsilon/floating-point bias"
+}

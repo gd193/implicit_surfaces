@@ -109,7 +109,7 @@ python scripts/train_twisted_torus.py --device gpu --twist 10 --steps 64000 \
 
 WARP_CACHE_PATH=/tmp/warp-cache XLA_PYTHON_CLIENT_PREALLOCATE=false \
 python scripts/render_orbit.py --device gpu \
-  --surface scripts/train_twisted_torus.py:load_surface \
+  --surface examples.geometry:twisted_torus \
   --surface-kwargs '{"checkpoint":"assets/models/twisted_torus_twist10_softplus_64k.npz"}' \
   --width 128 --height 128 --frames 36 --fps 12 --samples 2 \
   --radius 2.5 --height-offset 0.6 --bounds -1 -1 -1 1 1 1 \

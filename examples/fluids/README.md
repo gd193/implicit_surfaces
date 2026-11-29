@@ -1,26 +1,52 @@
 # Fluid examples
 
-Run these modules from the repository root in the project environment.
+Run the modules from the repository root in the project environment. Movie rendering requires the ImageIO FFmpeg plugin. Taylor bounds on the neural twisted torus also require the `jnp_bounds` package from the vectorized autobounds project.
 
-## Passive smoke (Dirichlet vector potential)
+## 2D vorticity evolution
+
+- `python -m examples.fluids.d2.vorticity star-channel` solves a 2D jet past a star with a Dirichlet streamfunction. The channel runner accepts an implicit surface, its parameters, and the boundary and inflow profiles.
+- `python -m examples.fluids.d2.vorticity curved-channel` solves a 2D circle-wave channel with Dirichlet walls and Neumann ends. It uses Walk on Stars for the harmonic background, vorticity perturbation, and independent scalar pilot.
+
+## 3D vorticity evolution
+
+`python -m examples.fluids.d3.vorticity torus` and `twisted-torus` solve interior 3D flow. The shared runner takes a surface with signed-value and empty-sphere queries, a grid extent, and initial vorticity. It recovers velocity as the curl of a vector-potential gradient. Both scenes accept `--solve` and `--render`.
+
+### Passive smoke
+
+The default box contains a torus. Supply another obstacle with a surface factory.
+The solver uses the smaller of the box and obstacle clearance at each walk step.
+The torus aperture diagnostic belongs to the default torus setup. For a custom
+obstacle, `--probe-height Z` measures the smoke mass fraction above a specified height
+(default 0). Render a saved run with its output name.
 
 ```sh
-python -m examples.fluids.smoke --grid 64 --steps 240 --walks 128 --source-samples 1024 --max-steps 8 --max-active-states 262144 --advection rk4 --continuous-smoke --flow-scale 2 --name torus_smoke
-python -m examples.fluids.smoke --render --name torus_smoke
+python -m examples.fluids.d3.vorticity smoke \
+  --obstacle examples.geometry:sphere --obstacle-kwargs '{"dim":3,"radius":0.5}' \
+  --name sphere_smoke --probe-height 0.5 --grid 32 --steps 2
+python -m examples.fluids.d3.vorticity smoke --name sphere_smoke --render
+python -m examples.fluids.d3.vorticity smoke --obstacle examples.geometry:twisted_torus
 ```
 
-This is the working exterior-torus smoke scene, with zero potential on both
-obstacle and outer box. `dirichlet.py` owns the velocity estimator and paired
-continuations; it uses existing empty-sphere/source callbacks and the general
-WoS driver. `vorticity.py` owns evolution/rendering, `transport.py` advection
-and stretching, and `grid.py` field interpolation.
+Smoke uses one paired WoS gradient solve. Each pair evaluates the first-ball source once and launches two walks in opposite directions into the same buffer. Each leg counts toward `--walks`. The `--source-samples` budget counts distinct first-ball draws per query and must be a positive multiple of the number of pairs. Capped walks retain their accumulated source term with a zero remaining tail. The saved termination counts distinguish capped walks from boundary hits.
 
-Other Dirichlet/streamfunction examples:
+The earlier solver with a fused Warp first-ball kernel is runnable as a [separate prototype](../../prototypes/kernel_smoke/README.md).
 
-- `python -m examples.fluids.vorticity torus` or `twisted-torus`: interior-domain
-  vorticity flow. Both accept `--solve` and `--render`.
-- `python -m examples.fluids.channel`: 2D jet past a star.
-- `python -m examples.fluids.curved_channel`: 2D driven circle-wave channel.
+## Velocity evolution with pressure projection
 
-Existing output directory names and saved-volume formats are unchanged.
-Temporary validation/profiling programs belong outside the repository.
+This formulation advects velocity and estimates a pressure gradient to project the velocity field. The current tree has no 2D or 3D example. Git commit `fc5a636^` contains the former 3D closed-domain and exterior buoyancy scenes under `examples/fluids/pressure_prototype/`.
+
+
+## Custom flow problems
+
+| Module and experiment | Geometry or problem supplied by the caller |
+| --- | --- |
+| `examples.fluids.d2.vorticity star-channel --obstacle ...` | A 2D obstacle. The jet retains its inlet profile and constant obstacle streamfunction. |
+| `examples.fluids.d2.vorticity channel --scene ...` | Keyword arguments to `channel.run`, including the domain, parameters (`geometry`), streamfunction and inflow. The CLI sets `stages`. |
+| `examples.fluids.d2.vorticity curved-channel --scene ...` | The factory receives `flux` from the CLI and returns `wall_surface`, `wall_params`, `ends`, `boundary`, `control`, `forcing_modes` and `cavity`. The wall supplies `normal_at` for tangential velocity reconstruction. See `curved_channel.circle_wave` for a complete example. |
+| `examples.fluids.d3.vorticity interior --surface ...` | A 3D domain for random initial vorticity with zero wall potential. |
+| `examples.fluids.d3.vorticity interior --scene ...` | Keyword arguments to `interior.run3d`, including geometry, grid bounds, initial vorticity and optional wall potential and diagnostics. The CLI sets `stages`. The built-in `interior.torus_jet` is one such factory. |
+| `examples.fluids.d3.vorticity smoke --obstacle ...` | A 3D solid inside the smoke box. |
+
+Pass factory keywords with `--scene-kwargs`, `--surface-kwargs` or `--obstacle-kwargs`.
+For example, `python -m examples.fluids.d3.vorticity interior --scene examples.fluids.d3.vorticity.interior:torus_jet --scene-kwargs '{"minor":0.25}' --solve`
+changes the torus and the wall circulation data together.

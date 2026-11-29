@@ -1,0 +1,90 @@
+"""Surface factories shared by the example programs."""
+from pathlib import Path
+
+import numpy as np
+import jax.numpy as jnp
+
+from surfaces.implicit.lipschitz import lipschitzImplicit, sdfImplicit
+from surfaces.implicit.primitives import bbox_sdf, smooth_union, sphere_sdf, torus_sdf
+from utils.factories import resolve
+
+
+def field_surface(field, surface_type, dim, params=None, **options):
+    """Construct the selected surface class around a (params, point) field."""
+    def arrays(value):
+        if isinstance(value, dict):
+            return {k: arrays(v) for k, v in value.items()}
+        return jnp.asarray(value)
+    with resolve(field) as fn, resolve(surface_type) as constructor:
+        surface = constructor(fn=fn, dim=dim, **options)
+    return surface, None if params is None else arrays(params)
+
+
+def sphere(dim, radius, center=None):
+    center = jnp.zeros(dim) if center is None else jnp.asarray(center)
+    return sdfImplicit(fn=sphere_sdf, dim=dim), dict(center=center, radius=radius)
+
+
+def torus(major=.6, minor=.3):
+    return sdfImplicit(fn=torus_sdf, dim=3), dict(center=jnp.zeros(3), major=major, minor=minor)
+
+
+class BoxWithoutObstacle:
+    """WoS queries on the interior of a box minus an implicit obstacle."""
+    def __init__(self, obstacle):
+        self.dim = obstacle.dim
+        self.box = sdfImplicit(fn=bbox_sdf, dim=self.dim)
+        self.obstacle = obstacle
+
+    def signed_value(self, params, x):
+        return jnp.maximum(self.box.signed_value(params["box"], x),
+                           -self.obstacle.signed_value(params["obstacle"], x))
+
+    def obstacle_boundary(self, params, x):
+        return -self.obstacle.signed_value(params["obstacle"], x) >= self.box.signed_value(params["box"], x)
+
+    def normal_at(self, params, x):
+        return jnp.where(self.obstacle_boundary(params, x), -self.obstacle.normal_at(params["obstacle"], x),
+                         self.box.normal_at(params["box"], x))
+
+    def empty_sphere(self, params, x, trust):
+        wall, wall_radius, _ = self.box.empty_sphere(params["box"], x, trust)
+        solid, solid_radius, next_trust = self.obstacle.empty_sphere(params["obstacle"], x, trust)
+        return jnp.maximum(wall, -solid), jnp.minimum(wall_radius, solid_radius), next_trust
+
+
+def saturn():
+    """Sphere smoothly joined to a tilted ring, with global Lipschitz bound 1."""
+    tilt = np.radians(25.)
+    rot = jnp.array([[1., 0., 0.], [0., np.cos(tilt), -np.sin(tilt)], [0., np.sin(tilt), np.cos(tilt)]])
+    params = {"planet": {"center": jnp.zeros(3), "radius": jnp.asarray(.42)},
+              "ring": {"center": jnp.zeros(3), "major": jnp.asarray(.72), "minor": jnp.asarray(.14)}}
+    fn = lambda p, x: smooth_union(sphere_sdf(p["planet"], x), torus_sdf(p["ring"], rot @ x), .4)
+    return lipschitzImplicit(lipschitz_bound=1., fn=fn, level_set=0., dim=3), params
+
+
+def _network_surface(field, dim, surface_type, options):
+    if surface_type is None:
+        # The shipped models have no declared global Lipschitz constant.
+        from surfaces.implicit.jnp_bounded import jnpboundedImplicit
+        options.setdefault("autobounds_max_degree", 2)
+        options.setdefault("level_set", 0.)
+        return jnpboundedImplicit(fn=field, dim=dim, **options), None
+    with resolve(surface_type) as constructor:
+        return constructor(fn=field, dim=dim, **options), None
+
+
+def twisted_torus(checkpoint=None, surface_type=None, **options):
+    from scripts.train_twisted_torus import load_field
+    if checkpoint is None:
+        checkpoint = Path(__file__).resolve().parents[1] / "assets/models/twisted_torus_twist10_softplus_64k.npz"
+    return _network_surface(load_field(checkpoint), 3, surface_type, options)
+
+
+def eqx_surface(checkpoint, activation="softplus", dtype="float32", surface_type=None, **options):
+    """Load a scalar dense Equinox MLP with its chosen surface implementation."""
+    from scripts.eqx_model import load_eqx_mlp
+    field, weights = load_eqx_mlp(checkpoint, activation, dtype)
+    if weights[-1].shape[0] != 1:
+        raise ValueError("an implicit field requires one scalar output")
+    return _network_surface(field, weights[0].shape[1], surface_type, options)

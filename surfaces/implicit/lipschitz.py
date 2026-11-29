@@ -1,3 +1,5 @@
+import math
+
 import jax.numpy as jnp
 
 from .base import ImplicitSurface
@@ -19,8 +21,8 @@ class lipschitzImplicit(ImplicitSurface):
             params (Optional[dict]): Additional parameters for the SDF function.
         """
         super().__init__(**kwargs)
-        if lipschitz_bound is None:
-            raise ValueError("lipschitz_bound must be provided.")
+        if lipschitz_bound is None or not math.isfinite(lipschitz_bound) or lipschitz_bound <= 0:
+            raise ValueError("lipschitz_bound must be finite and positive.")
         self.lipschitz_bound = lipschitz_bound
 
 

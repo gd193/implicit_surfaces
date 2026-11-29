@@ -63,7 +63,8 @@ def main():
 
     import jax
     import jax.numpy as jnp
-    import matplotlib.pyplot as plt
+    from PIL import Image
+    import numpy as np
 
     from surfaces.implicit.lipschitz import sdfImplicit
     from rayMarcher.camera import Camera
@@ -99,7 +100,7 @@ def main():
         init_trust_region_size=1.0,
     )
 
-    plt.imsave(args.out, jnp.clip(image, 0.0, 1.0))
+    Image.fromarray(np.asarray(255 * jnp.clip(image, 0.0, 1.0), dtype=np.uint8)).save(args.out)
     print(f"wrote {args.out}  (sdf={args.sdf}, mean niter = {float(jnp.mean(niter)):.1f})")
 
 

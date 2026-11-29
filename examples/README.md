@@ -1,0 +1,155 @@
+# Examples
+
+Run these modules with `python -m` from the repository root in the project JAX environment. The examples render off-screen with PyVista and VTK.
+
+| Solver | Dimension | Module | Scenes |
+| --- | --- | --- | --- |
+| Walk on Spheres | 2D | `examples.wos.d2` | `poisson_square`, `mixed_star`, `two_wires` |
+| Walk on Spheres | 3D | `examples.wos.d3` | `torus`, `saturn`, `twisted_torus` |
+| Walk on Stars | 2D | `examples.wost.d2` | Annulus with a reflecting outer circle |
+| Walk on Stars | 3D | `examples.wost.d3` | Spherical shell with a reflecting outer sphere |
+
+For example, `python -m examples.wos.d2 poisson_square` compares the field to a Fourier series. Both Walk on Stars examples solve a mixed-boundary Poisson problem and plot a radial profile against its analytical solution. The shell maps show the equatorial slice at z = 0. The estimate and reference use a shared color scale. The signed-error map and radial error bars show the spatial variation and sampling uncertainty, respectively.
+
+Generate the full-resolution radial comparisons on a CUDA GPU with:
+
+```sh
+JAX_PLATFORMS=cuda python -m examples.wost.d2
+JAX_PLATFORMS=cuda python -m examples.wost.d3
+```
+
+Each run samples a 384 × 384 grid with 4,096 walks per interior cell and 65 radii with 64 independent batches of 2,048 walks each. Both use double precision and check every walk for completion. The PNG, PDF, NumPy data and metrics are written under `assets/example_results/wost/annulus` and `assets/example_results/wost/shell`. For a quick preview in a separate directory, append `--output outputs/wost-preview --grid 48 --map-walks 128 --profile-points 17 --batches 8 --batch-walks 128`.
+
+| 2D annulus | 3D spherical shell |
+| --- | --- |
+| [![Estimated annulus field, analytical solution and radial error](../assets/example_results/wost/annulus/annulus_comparison.png)](../assets/example_results/wost/annulus/annulus_comparison.pdf) | [![Estimated equatorial shell field, analytical solution and radial error](../assets/example_results/wost/shell/shell_comparison.png)](../assets/example_results/wost/shell/shell_comparison.pdf) |
+
+## Primitive solution data
+
+The [primitive datasets](../assets/example_results/) contain 12 double-precision solutions of
+`−Δu = 1`. WoS solves inside the primitive with `u = 0` on its boundary. WoSt solves outside
+a smaller absorbing primitive, with zero normal flux on the enclosing unit circle or sphere.
+Each plot uses a common color scale across its three primitives. The 3D figures show a cutaway
+and the sampled layer at z = 1/128, the first cell center above the equatorial plane.
+
+| Domain | Walk on Spheres | Walk on Stars |
+| --- | --- | --- |
+| Disk, square, capsule (1024 × 1024) | [Fields](../assets/example_results/wos/2d/fields.png) · [Data](../assets/example_results/wos/2d/) | [Fields](../assets/example_results/wost/2d/fields.png) · [Data](../assets/example_results/wost/2d/) |
+| Ball, cube, capsule (128 × 128 × 128) | [Cutaways and slices](../assets/example_results/wos/3d/fields.png) · [Data](../assets/example_results/wos/3d/) | [Cutaways and slices](../assets/example_results/wost/3d/fields.png) · [Data](../assets/example_results/wost/3d/) |
+
+Each primitive directory contains `solution.npz` and `metrics.json`. The archive holds
+the cell-center coordinates (`axis`, shared by all dimensions), the scalar solution
+(`values` in x, y, z index order), the boolean solve-domain `mask`, and `primitive_sdf`
+(negative inside the primitive). Values outside the solve domain are NaN. Ball datasets
+also contain the analytical `reference`. The JSON records geometry, boundary conditions,
+seed, sampling budget and completed walk count.
+
+To regenerate all fields and figures with 1,024 walks per interior cell:
+
+```sh
+for solver in wos wost; do
+  for dim in 2 3; do
+    JAX_PLATFORMS=cuda python -m examples.primitive_fields "$solver" "$dim"
+  done
+done
+```
+
+## Surface sampling
+
+Cast random rays through the default box `[-1, 1]` on each axis and collect their hits on a circle or torus:
+
+```sh
+python -m examples.sampling.d2
+python -m examples.sampling.d3
+```
+
+Each command writes an `(N, dim)` NumPy array named `points.npy` and a scatter plot named
+`points.png` under `outputs/sampling/d2/circle` or `outputs/sampling/d3/torus`. Each example saves exactly 10,000 points by default.
+Use `--points N` to change the target. With `--rays R` alone, the sampler
+casts exactly R rays and saves all hits. With both options, R limits the
+search for N points. The default search budget is 100 rays per requested
+point, with a minimum budget of 2,048 rays. Use `--out` for a separate run directory.
+
+Both commands accept `--surface` and `--surface-kwargs`. The sampler uses the surface's
+`ray_step` query. For example, sample a translated circle in a custom box:
+
+```sh
+python -m examples.sampling.d2 --rays 512 --lower 0 -1 --upper 2 1 \
+  --surface examples.geometry:sphere --surface-kwargs '{"dim":2,"center":[1,0],"radius":0.5}'
+```
+
+Inside the hit band, the sampler advances by at least `epsilon / L` when the surface
+provides a Lipschitz bound `L`. For a Taylor-bounded field without a global bound, supply
+`--hit-advance` in world units. Choose it smaller than the spacing between features
+you want to resolve. The residual tolerance `--epsilon` is in field units. Incomplete
+rays are reported before any output is written.
+
+## Supplying geometry and boundary data
+
+A surface factory is a Python callable returning `(surface, params)`. Pass an import path
+(`module:function`) or a trusted local file (`path.py:function`), with JSON keyword arguments
+in the corresponding `--surface-kwargs`, `--obstacle-kwargs` or `--neumann-kwargs` option.
+The factory owns the field, level set, parameters and query implementation. The walkers
+consume `signed_value` and `empty_sphere`. A WoSt reflecting boundary additionally supplies
+normals, inward directions, star radii and bounded ray intersections.
+
+For example, solve Poisson on a capsule using the existing primitive and SDF class:
+
+```sh
+python -m examples.wos.d2 custom --grid 32 --walks 32 \
+  --surface examples.geometry:field_surface \
+  --surface-kwargs '{"field":"surfaces.implicit.primitives:capsule_sdf","surface_type":"surfaces.implicit.lipschitz:sdfImplicit","dim":2,"params":{"a":[-0.4,0],"b":[0.4,0],"radius":0.25}}'
+```
+
+Both WoS dimensions also accept `PRESET --surface ...` to retain the preset's forcing and
+boundary values. Shape-specific analytical comparisons run on their reference geometries.
+Both WoSt dimensions accept `custom --surface ... --neumann ...`. The default mixed
+problem solves outside the Dirichlet surface and inside the reflecting surface. For example:
+
+```sh
+python -m examples.wost.d3 custom --grid 12 --walks 16 \
+  --surface examples.geometry:sphere --surface-kwargs '{"dim":3,"radius":0.3}' \
+  --neumann examples.geometry:sphere --neumann-kwargs '{"dim":3,"radius":1.0}'
+```
+
+A `custom --scene my_problem.py:make_problem` factory can supply the complete walker
+problem as a dictionary. Required keys are `surface` and, for WoSt, `neumann`, each holding
+a surface/parameters pair. Optional keys include `lower`, `upper`, `boundary(x)`, `source(x)`,
+`inside(x)`, `eps`, `max_steps` and `seed`. Defaults solve uniform Poisson forcing with
+zero Dirichlet data on a grid spanning `[-1, 1]` on each axis. The runner saves the grid
+and a field plot. For a vector harmonic solution, a scene could contain:
+
+```python
+import jax.numpy as jnp
+from examples.geometry import torus
+
+def make_problem(major=0.6):
+    return dict(surface=torus(major=major), boundary=lambda x: x,
+                source=lambda x: jnp.zeros_like(x))
+```
+
+The neural factories `examples.geometry:twisted_torus` (NPZ) and `examples.geometry:eqx_surface`
+(dense Equinox stream, including `assets/models/bunny_softplus.eqx`) default to degree-two
+Taylor bounds. Both accept a different `surface_type` and pass its constructor options through.
+For a network with a known global Lipschitz constant, pass that constant as `lipschitz_bound`.
+For example, for an Equinox Softplus network certified to be 1-Lipschitz:
+
+```sh
+python -m examples.fluids.d3.vorticity smoke \
+  --obstacle examples.geometry:eqx_surface \
+  --obstacle-kwargs '{"checkpoint":"my_model.eqx","surface_type":"surfaces.implicit.lipschitz:lipschitzImplicit","lipschitz_bound":1.0,"level_set":0.0}'
+```
+
+A custom factory can return model parameters as a JAX pytree. The walk termination tolerance
+is in field-residual units.
+
+## Monte Carlo fluids
+
+| Formulation | 2D | 3D |
+| --- | --- | --- |
+| Vorticity evolution | Jet past a star, curved channel | Interior torus and twisted torus, exterior smoke around a torus or sphere |
+| Velocity evolution with pressure projection | No current example | Historical prototype removed in commit `fc5a636` |
+
+Run `python -m examples.fluids.d2.vorticity --help` or `python -m examples.fluids.d3.vorticity --help` to list scenes. Use `SCENE --help` for scene options.
+
+The [fluid guide](fluids/README.md) gives the module names and commands. The earlier [kernel-augmented smoke solver](../prototypes/kernel_smoke/README.md) also uses vorticity evolution.

@@ -319,10 +319,7 @@ def gather_hit_points(output_states: MultiHitRayOutput) -> jnp.ndarray:
     """
     Gathers hit points from the output state after ray marching is complete.
     """
-    N_rays, max_hits = output_states.t_hits.shape
-    dim = output_states.ray_origin.shape[1]
-
-    hit_indices = jnp.arange(max_hits)
+    hit_indices = jnp.arange(output_states.t_hits.shape[1])
     valid_hits_mask = hit_indices < output_states.hit_counts[:, None]
     ray_idx, hit_idx = jnp.where(valid_hits_mask)
 

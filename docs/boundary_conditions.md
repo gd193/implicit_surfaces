@@ -109,4 +109,4 @@ On an RTX 5060 laptop GPU (3D ball, f32, after compilation): a `256^3` grid
 builds in about 4 ms into 166k nodes; 1M point queries take about 1 ms and
 1M box queries about 13 ms, 92% of them certified.
 
-The mixed-star example uses a voxel partition to select Dirichlet data by region. Run it with `python -m examples.wos.run mixed_star`.
+The mixed-star example uses a voxel partition to select Dirichlet data by region. Run it with `python -m examples.wos.d2 mixed_star`.
