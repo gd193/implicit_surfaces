@@ -5,7 +5,7 @@ Run the modules from the repository root in the project environment. Movie rende
 ## 2D vorticity evolution
 
 - `python -m examples.fluids.d2.vorticity star-channel` solves a 2D jet past a star with a Dirichlet streamfunction. The channel runner accepts an implicit surface, its parameters, and the boundary and inflow profiles.
-- `python -m examples.fluids.d2.vorticity.star_figure` writes the final vorticity and speed fields as PNG and PDF in `assets/example_results/fluids/`. Choose `--shape star` (default), `disk`, `square`, or `capsule`. Each obstacle uses its own cached 128 × 65 simulation.
+- `python -m examples.fluids.d2.vorticity.star_figure` writes a looping WebP preview and the final vorticity and speed fields as PNG and PDF in `assets/example_results/fluids/`. Choose `--shape star` (default), `disk`, `square`, or `capsule`. Each obstacle uses its own cached 800-frame simulation on a 1024 × 512 grid.
 - `python -m examples.fluids.d2.vorticity curved-channel` solves a 2D circle-wave channel with Dirichlet walls and Neumann ends. It uses Walk on Stars for the harmonic background, vorticity perturbation, and independent scalar pilot.
 
 To use your own 2D obstacle, supply a factory returning `(surface, params)`. The jet uses its `signed_value` and `empty_sphere` queries. Place the obstacle inside the channel, which spans x from −1.5 to 2.5 and y from −1 to 1. For example, this command moves a disk off the jet centerline.

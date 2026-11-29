@@ -12,7 +12,7 @@ Select a preview to open the full figure or animation. For commands and scene op
 
 | Analytic SDF · torus | Neural implicit · twisted torus |
 | :---: | :---: |
-| [<img src="assets/example_results/rendering/torus.png" height="180" alt="Normal-colored analytic torus viewed from an oblique angle. Open the camera orbit.">](assets/example_results/rendering/torus.gif) | [<img src="assets/example_results/rendering/twisted_torus.png" height="180" alt="Normal-colored folds of the learned twisted torus. Open the camera orbit.">](assets/example_results/rendering/twisted_torus.gif) |
+| [<img src="assets/example_results/rendering/torus.gif" height="180" alt="Camera orbit around a normal-colored analytic torus">](assets/example_results/rendering/torus.gif) | [<img src="assets/example_results/rendering/twisted_torus.gif" height="180" alt="Camera orbit around the normal-colored folds of the learned twisted torus">](assets/example_results/rendering/twisted_torus.gif) |
 
 Both cameras make a full revolution. The colors encode the surface normal at each ray hit. [Orbit renderer](docs/orbit_video.md)
 
@@ -26,9 +26,24 @@ The same material renderer traces diffuse, reflected, and refracted rays in the 
 
 ### Walk on Spheres (WoS)
 
-| 2D · disk, square, capsule | 3D · ball, cube, capsule |
-| :---: | :---: |
-| [![Poisson solutions inside three planar SDF primitives](assets/example_results/wos/2d/fields.png)](assets/example_results/wos/2d/fields.png) | [![Cutaways and near-equatorial slices of three volumetric Poisson solutions](assets/example_results/wos/3d/fields.png)](assets/example_results/wos/3d/fields.png) |
+<table>
+  <thead>
+    <tr>
+      <th width="50%" align="center">2D · disk, square, capsule</th>
+      <th width="50%" align="center">3D · ball, cube, capsule</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td align="center" valign="top">
+        <a href="assets/example_results/wos/2d/fields.png"><img src="assets/example_results/wos/2d/fields.png" alt="Poisson solutions inside three planar SDF primitives"></a>
+      </td>
+      <td align="center" valign="top">
+        <a href="assets/example_results/wos/3d/fields.png"><img src="assets/example_results/wos/3d/fields.png" alt="Cutaways and near-equatorial slices of three volumetric Poisson solutions"></a>
+      </td>
+    </tr>
+  </tbody>
+</table>
 
 The solver estimates the solution of −Δu = 1 using 1,024 walks per interior grid point, with zero potential on each primitive’s boundary. [Primitive datasets and reproduction commands](examples/README.md#primitive-solution-data)
 
@@ -44,11 +59,11 @@ Walks reflect at the outer boundary and terminate at the inner boundary. The rad
 
 | Star | Disk |
 | :---: | :---: |
-| [<img src="assets/example_results/fluids/star_jet.png" width="500" alt="Vorticity and speed around a star obstacle">](assets/example_results/fluids/star_jet.pdf) | [<img src="assets/example_results/fluids/disk_jet.png" width="500" alt="Vorticity and speed around a disk obstacle">](assets/example_results/fluids/disk_jet.pdf) |
+| [<img src="assets/example_results/fluids/star_jet.webp" width="500" alt="Vorticity and speed around a star obstacle">](assets/example_results/fluids/star_jet.pdf) | [<img src="assets/example_results/fluids/disk_jet.webp" width="500" alt="Vorticity and speed around a disk obstacle">](assets/example_results/fluids/disk_jet.pdf) |
 | **Square** | **Capsule** |
-| [<img src="assets/example_results/fluids/square_jet.png" width="500" alt="Vorticity and speed around a square obstacle">](assets/example_results/fluids/square_jet.pdf) | [<img src="assets/example_results/fluids/capsule_jet.png" width="500" alt="Vorticity and speed around a capsule obstacle">](assets/example_results/fluids/capsule_jet.pdf) |
+| [<img src="assets/example_results/fluids/square_jet.webp" width="500" alt="Vorticity and speed around a square obstacle">](assets/example_results/fluids/square_jet.pdf) | [<img src="assets/example_results/fluids/capsule_jet.webp" width="500" alt="Vorticity and speed around a capsule obstacle">](assets/example_results/fluids/capsule_jet.pdf) |
 
-Each jet enters from the left. The final frames at t = 1.975 show advected vorticity and smoothed speed from a Walk on Spheres streamfunction gradient estimate, using 48 walks per query on a 128 × 65 grid. Each panel uses its own color scale. [Fluid examples](examples/fluids/README.md#2d-vorticity-evolution)
+Each jet enters from the left. The loops sample 101 frames from each 800-frame run, from t = 0 to t = 19.975. Select a loop to open the final frame as a full-resolution PDF. The plots show advected vorticity and smoothed speed from a Walk on Spheres streamfunction gradient estimate, using 48 walks per query on a 1024 × 512 grid. Each panel’s color scale stays fixed throughout the run. [Fluid examples](examples/fluids/README.md#2d-vorticity-evolution)
 
 ### Surface sampling
 
