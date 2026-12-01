@@ -65,6 +65,12 @@ Walks reflect at the outer boundary and terminate at the inner boundary. The rad
 
 Each jet enters from the left. The loops sample 101 frames from each 800-frame run, from t = 0 to t = 19.975. Select a loop to open the final frame as a full-resolution PDF. The plots show advected vorticity and smoothed speed from a Walk on Spheres streamfunction gradient estimate, using 48 walks per query on a 1024 × 512 grid. Each panel’s color scale stays fixed throughout the run. [Fluid examples](examples/fluids/README.md#2d-vorticity-evolution)
 
+| Neural Armadillo |
+| :---: |
+| [<img src="assets/example_results/fluids/armadillo_jet_full.webp" width="500" alt="Vorticity and smoothed speed around the neural Armadillo obstacle">](assets/example_results/fluids/armadillo_jet_full.webp) |
+
+The Armadillo loop samples 101 frames from the full 800-frame run on a 1024 × 512 grid with 48 walks per query.
+
 ### Surface sampling
 
 [<img src="assets/example_results/sampling/spheroid/spheroid.png" width="580" alt="Uniform and curvature-weighted samples on a prolate spheroid, with end-on views of the tips">](assets/example_results/sampling/spheroid/spheroid.pdf)
