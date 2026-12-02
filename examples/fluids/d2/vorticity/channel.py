@@ -18,6 +18,8 @@ vorticity, which the inviscid model alone never does.
 Outputs in outputs/renders/wos/<name>/: volume.npz (omega and norm(u) per step),
 bc.png, frame.png and a 20 s fluid.mp4 (600 steps at 30 fps).
 """
+from pathlib import Path
+import tempfile
 import time
 from typing import NamedTuple
 
@@ -28,9 +30,7 @@ from jax.scipy.ndimage import map_coordinates
 
 from examples.wos.common import load_volume, out_dir, plot_bc, volume_path
 from sphereWalker import WoSGradientIntegrator
-from examples.geometry import BoxWithoutObstacle
-from surfaces.implicit.lipschitz import sdfImplicit
-from surfaces.implicit.primitives import star2d_sdf
+from examples.geometry import BoxWithoutObstacle, jet_star, primitive, staggered_crescents
 
 
 class Jet(NamedTuple):
@@ -112,9 +112,14 @@ def open_boundaries(vel, inlet_velocity, solid):
 
 def run(name, surface, geometry, psi_boundary, inflow, lo, hi, *, nx, ny, title, info, stages,
         steps=600, dt=.012, n_walks=64, eps=1e-3, no_slip=False, wall=None, wall_cells=3,
-        alpha=.5):
+        alpha=.5, max_active_states=1 << 20, n_compactions=0, init_trust_region_size=1., paired=False,
+        initial_jet_front=None):
     """surface supplies signed_value and empty_sphere for the fluid domain.
-    psi_boundary(x): Dirichlet psi, use inflow.psi(y) on the inlet and outlet."""
+    psi_boundary(x): Dirichlet psi, use inflow.psi(y) on the inlet and outlet.
+    initial_jet_front limits the initial vorticity to x <= initial_jet_front.
+    """
+    if initial_jet_front is not None and not lo[0] <= initial_jet_front < hi[0]:
+        raise ValueError("initial_jet_front must lie in the channel before the outlet")
     domain = surface.signed_value
     xs, ys = np.linspace(lo[0], hi[0], nx), np.linspace(lo[1], hi[1], ny)
     X, Y = np.meshgrid(xs, ys)  # image[row=y, col=x]
@@ -146,13 +151,16 @@ def run(name, surface, geometry, psi_boundary, inflow, lo, hi, *, nx, ny, title,
         solver = WoSGradientIntegrator(
             lambda p, x, tr: surface.empty_sphere(p["geometry"], x, tr), psi_boundary,
             lambda p, x: sample(p["omega"], x), dim=2, eps=eps, max_steps=4000,
-            source_takes_params=True, control_fn=lambda x: inflow.psi(x[1]))
+            source_takes_params=True, paired=paired, control_fn=lambda x: inflow.psi(x[1]))
         pts = points[solve_mask]
         if not len(pts):
             raise ValueError("Grid has no interior solve points")
-        options = dict(init_trust_region_size=1., n_samples=n_walks, steps_between_refill=16,
-                       max_active_states=min(pts.shape[0] * n_walks, 1 << 20), jit_buck_size=1024)
+        options = dict(init_trust_region_size=init_trust_region_size, n_samples=n_walks, steps_between_refill=16,
+                       max_active_states=min(pts.shape[0] * n_walks, max_active_states), jit_buck_size=1024,
+                       n_compactions=n_compactions, compaction_mode="geometric")
         omega = jnp.where(solid, 0., inlet[:, None])
+        if initial_jet_front is not None:
+            omega = jnp.where(points[:, 0].reshape(ny, nx) <= initial_jet_front, omega, 0.)
         omegas, speeds = [], []
         start = time.perf_counter()
         for step in range(steps):
@@ -173,9 +181,14 @@ def run(name, surface, geometry, psi_boundary, inflow, lo, hi, *, nx, ny, title,
                 print(f"step {step}/{steps}  {time.perf_counter() - start:.0f}s  "
                       f"mean walk steps {float(solution.nSteps.mean()):.1f}")
         seconds = time.perf_counter() - start
-        np.savez_compressed(volume_path(name), omega=np.stack(omegas), speed=np.stack(speeds),
-                            seconds=seconds, n_walks=n_walks, dt=dt)
-        print(f"saved {volume_path(name)}  ({seconds:.0f}s)")
+        path = volume_path(name)
+        with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+            temporary = Path(directory) / path.name
+            np.savez_compressed(temporary, omega=np.stack(omegas), speed=np.stack(speeds),
+                                seconds=seconds, n_walks=n_walks, dt=dt,
+                                initial_jet_front=np.nan if initial_jet_front is None else initial_jet_front)
+            temporary.replace(path)
+        print(f"saved {path}  ({seconds:.0f}s)")
 
     def render():
         from utils.video import video_writer
@@ -230,10 +243,6 @@ def run(name, surface, geometry, psi_boundary, inflow, lo, hi, *, nx, ny, title,
         render()
 
 
-def star():
-    return sdfImplicit(fn=star2d_sdf, dim=2), dict(center=jnp.array([-.4, 0.]), radius=.35, m=3.)
-
-
 def channel_jet(pair, name, label):
     lo, hi = (-1.5, -1.), (2.5, 1.)
     jet = Jet(U=.3, J=1.2, delta=.07, halfwidth=1.)
@@ -248,5 +257,37 @@ def channel_jet(pair, name, label):
         return jnp.where(on_obstacle, 0., jet.psi(x[1]))
 
     return dict(name=name, surface=surface, geometry=geometry, psi_boundary=psi_boundary, inflow=jet,
-                lo=lo, hi=hi, nx=320, ny=160, title=f"jet past {label}",
+                lo=lo, hi=hi, nx=320, ny=160, initial_jet_front=-.75, title=f"jet past {label}",
                 info=["Dirichlet psi = U y + J d tanh(y/d) on the channel, 0 on the obstacle"])
+
+
+def analytic_crescent_jet(nx=192, ny=96, steps=200, walks=48, initial_jet_front=-.75):
+    """Control scene with matched channel conditions and analytic obstacles."""
+    if min(nx, ny) < 3 or steps < 1 or walks < 2 or walks % 2:
+        raise ValueError("Use grid sizes >= 3, positive steps, and a positive even walk count")
+    initial = "full" if initial_jet_front is None else f"front{initial_jet_front}"
+    name = f"analytic_crescents_{nx}x{ny}_{steps}f_{walks}w_{initial}"
+    scene = channel_jet(staggered_crescents(), name, "analytic staggered crescents")
+    scene.update(nx=nx, ny=ny, steps=steps, n_walks=walks, dt=.025, paired=True,
+                 max_active_states=16_384, n_compactions=4, init_trust_region_size=.25,
+                 initial_jet_front=initial_jet_front)
+    return scene
+
+
+ANALYTIC_JET_SHAPES = ("disk", "square", "capsule", "star", "analytic_crescents")
+
+
+def analytic_gallery_jet(shape):
+    """Full-resolution upstream-start scene for a gallery obstacle."""
+    if shape == "analytic_crescents":
+        obstacle = staggered_crescents()
+    elif shape == "star":
+        obstacle = jet_star()
+    else:
+        primitive_name = {"disk": "ball", "square": "box", "capsule": "capsule"}.get(shape)
+        if primitive_name is None:
+            raise ValueError(f"Unknown analytic jet shape {shape!r}")
+        obstacle = primitive(primitive_name, 2, .35)
+    scene = channel_jet(obstacle, f"gallery_{shape}_jet_1024x512_800f", shape.replace("_", " "))
+    scene.update(nx=1024, ny=512, steps=800, dt=.025, n_walks=48)
+    return scene

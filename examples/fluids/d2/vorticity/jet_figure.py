@@ -9,11 +9,11 @@ from PIL import Image, ImageDraw, ImageFont
 from scipy.ndimage import gaussian_filter
 
 from examples.figure import Figure
-from examples.geometry import primitive
 from utils.factories import add_factory, check_surface, factory_value, geometry_name
+from utils.video import video_writer
 from examples.vtk_scene import palette
 from examples.wos.common import volume_path
-from .channel import channel_jet, run, star
+from .channel import ANALYTIC_JET_SHAPES, analytic_gallery_jet, channel_jet, run
 
 
 def field_pixels(field, inside, table, bottom, top):
@@ -23,58 +23,73 @@ def field_pixels(field, inside, table, bottom, top):
     return pixels[::-1]
 
 
-def save_preview(path, omega, speed, inside, panels, times):
-    width, height = 320, 160
+def field_frame(omega, speed, inside, panels, time, size):
+    width, height = size
     font = ImageFont.load_default(size=17)
-    frames = []
-    for vorticity, velocity_norm, time in zip(omega, speed, times):
-        frame = Image.new("RGB", (2 * width + 12, height + 32), "white")
-        draw = ImageDraw.Draw(frame)
-        fields = vorticity.astype(np.float32), gaussian_filter(velocity_norm.astype(np.float32), 1.5)
-        for i, (field, (title, table, bottom, top)) in enumerate(zip(fields, panels)):
-            x = i * (width + 12)
-            draw.text((x + 4, 5), title, fill="#182c38", font=font)
-            pixels = field_pixels(field, inside, table, bottom, top)
-            frame.paste(Image.fromarray(pixels).resize((width, height), Image.Resampling.BOX), (x, 32))
-        draw.text((frame.width - 4, 5), f"t = {time:.3f}", anchor="rt", fill="#182c38", font=font)
-        frames.append(frame)
+    frame = Image.new("RGB", (2 * width + 12, height + 32), "white")
+    draw = ImageDraw.Draw(frame)
+    fields = omega.astype(np.float32), gaussian_filter(speed.astype(np.float32), 1.5)
+    for i, (field, (title, table, bottom, top)) in enumerate(zip(fields, panels)):
+        x = i * (width + 12)
+        draw.text((x + 4, 5), title, fill="#182c38", font=font)
+        pixels = Image.fromarray(field_pixels(field, inside, table, bottom, top))
+        if pixels.size != size:
+            pixels = pixels.resize(size, Image.Resampling.BOX)
+        frame.paste(pixels, (x, 32))
+    draw.text((frame.width - 4, 5), f"t = {time:.3f}", anchor="rt", fill="#182c38", font=font)
+    return frame
+
+
+def save_preview(path, omega, speed, inside, panels, times):
+    frames = [field_frame(w, v, inside, panels, t, (320, 160))
+              for w, v, t in zip(omega, speed, times)]
     frames[0].save(path, save_all=True, append_images=frames[1:], duration=80, loop=0, quality=80)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    presets = {"disk": "ball", "square": "box", "capsule": "capsule"}
-    parser.add_argument("--shape", choices=("star", *presets), help="built-in obstacle (default: star)")
+    parser.add_argument("--shape", choices=ANALYTIC_JET_SHAPES,
+                        help="built-in obstacle (default: star)")
     add_factory(parser, "obstacle")
     args = parser.parse_args(argv)
     if args.shape and args.obstacle:
         parser.error("choose either --shape or --obstacle")
     shape = args.shape or "star"
-
-    def preset():
-        return star() if shape == "star" else primitive(presets[shape], 2, .35)
-
+    name = geometry_name(args, "obstacle", "jet") if args.obstacle else f"{shape}_jet"
     try:
-        obstacle, params = check_surface(factory_value(args, "obstacle", preset),
-                                         2, "signed_value", "empty_sphere")
+        if not args.obstacle:
+            scene = analytic_gallery_jet(shape)
+        else:
+            obstacle = check_surface(factory_value(args, "obstacle"), 2, "signed_value", "empty_sphere")
+            scene = channel_jet(obstacle, f"gallery_{name}_1024x512_800f_upstream", args.obstacle or shape)
+            scene.update(nx=1024, ny=512, steps=800, dt=.025, n_walks=48)
     except (ValueError, TypeError, ImportError, AttributeError) as exc:
         parser.error(str(exc))
-    name = geometry_name(args, "obstacle", "jet") if args.obstacle else f"{shape}_jet"
-    nx, ny, steps = 1024, 512, 800
-    scene = channel_jet((obstacle, params), f"gallery_{name}_{nx}x{ny}_{steps}f", args.obstacle or shape)
-    scene.update(nx=nx, ny=ny, steps=steps, dt=.025, n_walks=48)
     volume = volume_path(scene["name"])
-    if not volume.exists():
+    if not cached_volume_matches(volume, scene["initial_jet_front"]):
         run(**scene, stages=(True, False))
-    indices = np.linspace(0, steps - 1, 101).round().astype(int)
+    render_figure(scene, volume, Path("assets/example_results/fluids") / name)
+
+
+def cached_volume_matches(path, front):
+    if not path.is_file():
+        return False
+    with np.load(path) as data:
+        return "initial_jet_front" in data and float(data["initial_jet_front"]) == front
+
+
+def render_figure(scene, volume, path, *, movie=None):
+    steps = scene["steps"]
+    indices = np.linspace(0, steps - 1, min(steps, 101)).round().astype(int)
     with np.load(volume) as data:
-        omega = data["omega"][indices]
-        speed = data["speed"][indices]
-        times = indices * float(data["dt"])
+        omega = data["omega"]
+        speed = data["speed"]
+        dt = float(data["dt"])
     ny, nx = omega.shape[1:]
     lo, hi = scene["lo"], scene["hi"]
     xs, ys = np.meshgrid(np.linspace(lo[0], hi[0], nx), np.linspace(lo[1], hi[1], ny))
     pts = jnp.asarray(np.column_stack((xs.ravel(), ys.ravel())))
+    obstacle, params = scene["surface"].obstacle, scene["geometry"]["obstacle"]
     inside = np.asarray(jax.vmap(lambda x: obstacle.signed_value(params, x))(pts)).reshape(ny, nx) < 0
     fig = Figure(1080, 318)
     panels = []
@@ -96,9 +111,12 @@ def main(argv=None):
             fig.text(x+440*k, 282, f"{lo[0]+k*(hi[0]-lo[0]):g}", 13, align="middle")
         fig.text(x+220, 304, "x", 14, align="middle")
         fig.text(x-32, 152, "y", 14)
-    path = Path("assets/example_results/fluids") / name
     fig.save(path)
-    save_preview(path.with_suffix(".webp"), omega, speed, inside, panels, times)
+    save_preview(path.with_suffix(".webp"), omega[indices], speed[indices], inside, panels, indices * dt)
+    if movie is not None:
+        with video_writer(movie, (2 * nx + 12, ny + 32), 30) as write:
+            for i, (w, v) in enumerate(zip(omega, speed)):
+                write(np.asarray(field_frame(w, v, inside, panels, i * dt, (nx, ny))))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 """Run a 2D vorticity evolution scene."""
 import argparse
 
+from examples.geometry import jet_star
 from examples.fluids.stages import add_stage_options, volume_stages
 from utils.factories import add_factory, check_surface, factory_value, geometry_name
 from . import channel, curved_channel
@@ -24,7 +25,7 @@ def main():
         if args.experiment == "channel":
             problem = factory_value(args, "scene")
         else:
-            obstacle = check_surface(factory_value(args, "obstacle", channel.star), 2, "signed_value", "empty_sphere")
+            obstacle = check_surface(factory_value(args, "obstacle", jet_star), 2, "signed_value", "empty_sphere")
             problem = channel.channel_jet(obstacle, geometry_name(args, "obstacle", "fluid_2d"), args.obstacle or "a star")
         check_surface((problem["surface"], problem["geometry"]), 2, "signed_value", "empty_sphere")
         channel.run(**problem, stages=volume_stages(problem["name"], args))

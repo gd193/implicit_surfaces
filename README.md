@@ -63,7 +63,11 @@ Walks reflect at the outer boundary and terminate at the inner boundary. The rad
 | **Square** | **Capsule** |
 | [<img src="assets/example_results/fluids/square_jet.webp" width="500" alt="Vorticity and speed around a square obstacle">](assets/example_results/fluids/square_jet.pdf) | [<img src="assets/example_results/fluids/capsule_jet.webp" width="500" alt="Vorticity and speed around a capsule obstacle">](assets/example_results/fluids/capsule_jet.pdf) |
 
-Each jet enters from the left. The loops sample 101 frames from each 800-frame run, from t = 0 to t = 19.975. Select a loop to open the final frame as a full-resolution PDF. The plots show advected vorticity and smoothed speed from a Walk on Spheres streamfunction gradient estimate, using 48 walks per query on a 1024 × 512 grid. Each panel’s color scale stays fixed throughout the run. [Fluid examples](examples/fluids/README.md#2d-vorticity-evolution)
+Each jet enters from the left with initial vorticity confined to x ≤ −0.75. The loops sample 101 frames from each 800-frame run, from t = 0 to t = 19.975. Select a loop to open the final frame as a full-resolution PDF. The plots show advected vorticity and smoothed speed from a Walk on Spheres streamfunction gradient estimate, using 48 walks per query on a 1024 × 512 grid. Each panel’s color scale stays fixed throughout the run. [Fluid examples](examples/fluids/README.md#2d-vorticity-evolution)
+
+| Analytic crescents |
+| :---: |
+| [<img src="assets/example_results/fluids/analytic_crescents_jet.webp" width="500" alt="Vorticity and speed around two analytic crescents">](assets/example_results/fluids/analytic_crescents_jet.pdf) |
 
 | Neural Armadillo |
 | :---: |

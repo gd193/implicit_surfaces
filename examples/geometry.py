@@ -2,10 +2,11 @@
 from pathlib import Path
 
 import numpy as np
+import jax
 import jax.numpy as jnp
 
 from surfaces.implicit.lipschitz import lipschitzImplicit, sdfImplicit
-from surfaces.implicit.primitives import bbox_sdf, capsule_sdf, smooth_union, sphere_sdf, torus_sdf
+from surfaces.implicit.primitives import bbox_sdf, capsule_sdf, smooth_union, sphere_sdf, star2d_sdf, torus_sdf
 from utils.factories import resolve
 
 
@@ -23,6 +24,32 @@ def field_surface(field, surface_type, dim, params=None, **options):
 def sphere(dim, radius, center=None):
     center = jnp.zeros(dim) if center is None else jnp.asarray(center)
     return sdfImplicit(fn=sphere_sdf, dim=dim), dict(center=center, radius=radius)
+
+
+def staggered_crescents():
+    """Two crescent-shaped disk differences related by central inversion."""
+    # Circle fits to the two arcs of the upper crescent in the training sketch.
+    # Both circles pass through the sketch endpoints (70, 69) and (211, 81).
+    tip = jnp.array([-100., 12.]) / 170.
+    outer = jnp.array([-.19156856, -.17666593])
+    inner = jnp.array([-.25070368, -.87150358])
+    params = {
+        "outer": dict(center=outer, radius=jnp.linalg.norm(tip - outer)),
+        "inner": dict(center=inner, radius=jnp.linalg.norm(tip - inner)),
+    }
+
+    def field(p, x):
+        points = jnp.stack([x, -x])
+        outer_distance = jax.vmap(sphere_sdf, in_axes=(None, 0))(p["outer"], points)
+        inner_distance = jax.vmap(sphere_sdf, in_axes=(None, 0))(p["inner"], points)
+        return jnp.min(jnp.maximum(outer_distance, -inner_distance))
+
+    # Min and max preserve the disks' 1-Lipschitz bound under CSG.
+    return lipschitzImplicit(fn=field, lipschitz_bound=1., level_set=0., dim=2), params
+
+
+def jet_star():
+    return sdfImplicit(fn=star2d_sdf, dim=2), dict(center=jnp.array([-.4, 0.]), radius=.35, m=3.)
 
 
 def primitive(name, dim, scale):
