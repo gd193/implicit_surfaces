@@ -5,7 +5,7 @@ Run the modules from the repository root in the project environment. Movie rende
 ## 2D vorticity evolution
 
 - `python -m examples.fluids.d2.vorticity star-channel` solves a 2D jet past a star with a Dirichlet streamfunction. The channel runner accepts an implicit surface, its parameters, and the boundary and inflow profiles.
-- `python -m examples.fluids.d2.vorticity.jet_figure` writes a looping WebP preview and the final vorticity and speed fields as PNG and PDF in `assets/example_results/fluids/`. Choose `--shape star` (default), `disk`, `square`, `capsule`, or `analytic_crescents`. Each obstacle uses its own cached 800-frame simulation on a 1024 × 512 grid, with 48 walks per point and a timestep of 0.025. Initial vorticity is confined to x ≤ −0.75. The inlet maintains its prescribed vorticity profile.
+- `python -m examples.fluids.d2.vorticity.jet_figure` writes a looping WebP preview and the final vorticity and speed fields as PNG and PDF in `assets/example_results/fluids/`. Choose `--shape star` (default), `disk`, `square`, `capsule`, `analytic_crescents`, or `split_ring`. Each obstacle uses its own cached 800-frame simulation on a 1024 × 512 grid, with 48 walks per point and a timestep of 0.025. Initial vorticity is confined to x ≤ −0.75. The inlet maintains its prescribed vorticity profile.
 - `python -m examples.fluids.d2.vorticity curved-channel` solves a 2D circle-wave channel with Dirichlet walls and Neumann ends. It uses Walk on Stars for the harmonic background, vorticity perturbation, and independent scalar pilot.
 
 To use your own 2D obstacle, supply a factory returning `(surface, params)`. The jet uses its `signed_value` and `empty_sphere` queries. Place the obstacle inside the channel, which spans x from −1.5 to 2.5 and y from −1 to 1. For example, this command moves a disk off the jet centerline.
@@ -14,6 +14,23 @@ To use your own 2D obstacle, supply a factory returning `(surface, params)`. The
 python -m examples.fluids.d2.vorticity.jet_figure \
   --obstacle examples.geometry:sphere \
   --obstacle-kwargs '{"dim":2,"radius":0.3,"center":[-0.4,0.15]}'
+```
+
+The analytic crescent control uses two mirrored disk differences fitted to the
+crescent sketch. Each crescent has a constant streamfunction. Their difference
+matches the inlet flux across the center gap. The split ring sets its bank
+values from the inlet slot and uses their midpoint on the island.
+
+The default initial vorticity ends at x = −0.75, upstream of the obstacles.
+For the crescent scene, pass `null` to start with the entire fluid seeded.
+The inlet keeps the same vorticity profile in both cases.
+
+```bash
+python -m examples.fluids.d2.vorticity channel --solve \
+  --scene examples.fluids.d2.vorticity.channel:analytic_crescent_jet
+python -m examples.fluids.d2.vorticity channel --solve \
+  --scene examples.fluids.d2.vorticity.channel:analytic_crescent_jet \
+  --scene-kwargs '{"initial_jet_front":null}'
 ```
 
 ## 3D vorticity evolution

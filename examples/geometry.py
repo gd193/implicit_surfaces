@@ -26,6 +26,10 @@ def sphere(dim, radius, center=None):
     return sdfImplicit(fn=sphere_sdf, dim=dim), dict(center=center, radius=radius)
 
 
+def crescent_field(params, point):
+    return jnp.maximum(sphere_sdf(params["outer"], point), -sphere_sdf(params["inner"], point))
+
+
 def staggered_crescents():
     """Two crescent-shaped disk differences related by central inversion."""
     # Circle fits to the two arcs of the upper crescent in the training sketch.
@@ -39,12 +43,28 @@ def staggered_crescents():
     }
 
     def field(p, x):
-        points = jnp.stack([x, -x])
-        outer_distance = jax.vmap(sphere_sdf, in_axes=(None, 0))(p["outer"], points)
-        inner_distance = jax.vmap(sphere_sdf, in_axes=(None, 0))(p["inner"], points)
-        return jnp.min(jnp.maximum(outer_distance, -inner_distance))
+        return jnp.minimum(crescent_field(p, x), crescent_field(p, -x))
 
     # Min and max preserve the disks' 1-Lipschitz bound under CSG.
+    return lipschitzImplicit(fn=field, lipschitz_bound=1., level_set=0., dim=2), params
+
+
+def split_ring():
+    """Annulus with two staggered slots and a separate off-center disk."""
+    params = {
+        "outer": dict(center=jnp.array([-.12, -.08]), radius=.45),
+        "inner": dict(center=jnp.array([-.12, -.08]), radius=.31),
+        "upstream": dict(min_corner=jnp.array([-.65, -.06]), max_corner=jnp.array([-.12, .06])),
+        "downstream": dict(min_corner=jnp.array([-.12, -.33]), max_corner=jnp.array([.40, -.21])),
+        "island": dict(center=jnp.array([-.035, -.062]), radius=.10),
+    }
+
+    def field(p, x):
+        ring = jnp.maximum(sphere_sdf(p["outer"], x), -sphere_sdf(p["inner"], x))
+        slots = jnp.minimum(bbox_sdf(p["upstream"], x), bbox_sdf(p["downstream"], x))
+        return jnp.minimum(jnp.maximum(ring, -slots), sphere_sdf(p["island"], x))
+
+    # CSG preserves the primitive Lipschitz bound, including at the slot corners.
     return lipschitzImplicit(fn=field, lipschitz_bound=1., level_set=0., dim=2), params
 
 

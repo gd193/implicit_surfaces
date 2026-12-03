@@ -69,11 +69,11 @@ Each jet enters from the left with initial vorticity confined to x ≤ −0.75. 
 | :---: | :---: |
 | [<img src="assets/example_results/fluids/analytic_crescents_jet.webp" width="500" alt="Vorticity and speed around two analytic crescents">](assets/example_results/fluids/analytic_crescents_jet.pdf) | [<img src="assets/example_results/fluids/double_moon_jet.webp" width="500" alt="Vorticity and speed around two neural crescent obstacles">](assets/example_results/fluids/double_moon_jet.pdf) |
 
-| Neural Armadillo |
-| :---: |
-| [<img src="assets/example_results/fluids/armadillo_jet_full.webp" width="500" alt="Vorticity and smoothed speed around the neural Armadillo obstacle">](assets/example_results/fluids/armadillo_jet_full.webp) |
+| Neural Armadillo | Split ring |
+| :---: | :---: |
+| [<img src="assets/example_results/fluids/armadillo_jet_full.webp" width="500" alt="Vorticity and smoothed speed around the neural Armadillo obstacle">](assets/example_results/fluids/armadillo_jet_full.webp) | [<img src="assets/example_results/fluids/split_ring_jet.webp" width="500" alt="Vorticity and speed through a slotted ring and around its interior island">](assets/example_results/fluids/split_ring_jet.pdf) |
 
-The Armadillo loop samples 101 frames from the full 800-frame run on a 1024 × 512 grid with 48 walks per query.
+The analytic crescents and split ring use different constant streamfunctions on their solid banks to drive flow through the openings. The Armadillo loop samples 101 frames from the full 800-frame run on a 1024 × 512 grid with 48 walks per query.
 
 ### Surface sampling
 

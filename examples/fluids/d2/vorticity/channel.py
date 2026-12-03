@@ -30,7 +30,7 @@ from jax.scipy.ndimage import map_coordinates
 
 from examples.wos.common import load_volume, out_dir, plot_bc, volume_path
 from sphereWalker import WoSGradientIntegrator
-from examples.geometry import BoxWithoutObstacle, jet_star, primitive, staggered_crescents
+from examples.geometry import BoxWithoutObstacle, crescent_field, jet_star, primitive, split_ring, staggered_crescents
 
 
 class Jet(NamedTuple):
@@ -261,27 +261,75 @@ def channel_jet(pair, name, label):
                 info=["Dirichlet psi = U y + J d tanh(y/d) on the channel, 0 on the obstacle"])
 
 
+def split_ring_jet(nx=1024, ny=512, steps=800, walks=48):
+    """Drive flow through the split ring using the inlet flux over its first slot."""
+    obstacle, params = split_ring()
+    name = f"split_ring_throughflow_{nx}x{ny}_{steps}f_{walks}w"
+    scene = channel_jet((obstacle, params), name, "the split ring with through-flow")
+    surface, geometry, jet = scene["surface"], scene["geometry"], scene["inflow"]
+    upstream = params["upstream"]
+    lower, upper = upstream["min_corner"][1], upstream["max_corner"][1]
+    psi_lower, psi_upper = jet.psi(lower), jet.psi(upper)
+    inlet_mid = (lower + upper) / 2
+    outlet = params["downstream"]
+    outlet_mid = (outlet["min_corner"][1] + outlet["max_corner"][1]) / 2
+    center = params["inner"]["center"]
+    island = params["island"]
+    island_extent = jnp.linalg.norm(island["center"] - center) + island["radius"]
+    island_cutoff = (island_extent + params["inner"]["radius"]) / 2
+
+    def psi_boundary(x):
+        # This separator crosses the annulus only inside the two slots.
+        blend = jnp.clip((x[0] - center[0] + .22) / .44, 0., 1.)
+        split_y = inlet_mid + blend * (outlet_mid - inlet_mid)
+        bank_psi = jnp.where(x[1] > split_y, psi_upper, psi_lower)
+        on_island = jnp.linalg.norm(x - center) < island_cutoff
+        solid_psi = jnp.where(on_island, (psi_lower + psi_upper) / 2, bank_psi)
+        return jnp.where(surface.obstacle_boundary(geometry, x), solid_psi, jet.psi(x[1]))
+
+    scene.update(psi_boundary=psi_boundary,
+                 info=["Separate constants on the two banks prescribe the flux through both slots",
+                       "The island streamfunction is the midpoint of the two bank values"],
+                 nx=nx, ny=ny, steps=steps, dt=.025, n_walks=walks)
+    return scene
+
+
 def analytic_crescent_jet(nx=192, ny=96, steps=200, walks=48, initial_jet_front=-.75):
-    """Control scene with matched channel conditions and analytic obstacles."""
-    if min(nx, ny) < 3 or steps < 1 or walks < 2 or walks % 2:
-        raise ValueError("Use grid sizes >= 3, positive steps, and a positive even walk count")
+    """Drive the inlet flux across the center gap between the two crescents."""
+    if min(nx, ny) < 3 or steps < 1 or walks < 1:
+        raise ValueError("Use grid sizes >= 3, positive steps, and positive walks")
     initial = "full" if initial_jet_front is None else f"front{initial_jet_front}"
-    name = f"analytic_crescents_{nx}x{ny}_{steps}f_{walks}w_{initial}"
-    scene = channel_jet(staggered_crescents(), name, "analytic staggered crescents")
-    scene.update(nx=nx, ny=ny, steps=steps, n_walks=walks, dt=.025, paired=True,
-                 max_active_states=16_384, n_compactions=4, init_trust_region_size=.25,
+    name = f"analytic_crescents_throughflow_{nx}x{ny}_{steps}f_{walks}w_{initial}"
+    obstacle, params = staggered_crescents()
+    scene = channel_jet((obstacle, params), name, "analytic staggered crescents")
+    surface, geometry, jet = scene["surface"], scene["geometry"], scene["inflow"]
+    inner = params["inner"]
+    # The upper intersection of the cutout circle with x = 0 bounds the center gap.
+    gap_halfwidth = inner["center"][1] + jnp.sqrt(inner["radius"]**2 - inner["center"][0]**2)
+    bank_psi = jet.psi(gap_halfwidth)
+
+    def psi_boundary(x):
+        on_upper = crescent_field(params, x) <= crescent_field(params, -x)
+        solid_psi = jnp.where(on_upper, bank_psi, -bank_psi)
+        return jnp.where(surface.obstacle_boundary(geometry, x), solid_psi, jet.psi(x[1]))
+
+    scene.update(psi_boundary=psi_boundary,
+                 info=["Separate constants on the crescents prescribe the inlet flux across the center gap"],
+                 nx=nx, ny=ny, steps=steps, n_walks=walks, dt=.025,
                  initial_jet_front=initial_jet_front)
     return scene
 
 
-ANALYTIC_JET_SHAPES = ("disk", "square", "capsule", "star", "analytic_crescents")
+ANALYTIC_JET_SHAPES = ("disk", "square", "capsule", "star", "analytic_crescents", "split_ring")
 
 
 def analytic_gallery_jet(shape):
     """Full-resolution upstream-start scene for a gallery obstacle."""
     if shape == "analytic_crescents":
-        obstacle = staggered_crescents()
-    elif shape == "star":
+        return analytic_crescent_jet(nx=1024, ny=512, steps=800)
+    if shape == "split_ring":
+        return split_ring_jet()
+    if shape == "star":
         obstacle = jet_star()
     else:
         primitive_name = {"disk": "ball", "square": "box", "capsule": "capsule"}.get(shape)
