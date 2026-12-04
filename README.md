@@ -69,11 +69,15 @@ Each jet enters from the left with initial vorticity confined to x ≤ −0.75. 
 | :---: | :---: |
 | [<img src="assets/example_results/fluids/analytic_crescents_jet.webp" width="500" alt="Vorticity and speed around two analytic crescents">](assets/example_results/fluids/analytic_crescents_jet.pdf) | [<img src="assets/example_results/fluids/double_moon_jet.webp" width="500" alt="Vorticity and speed around two neural crescent obstacles">](assets/example_results/fluids/double_moon_jet.pdf) |
 
-| Neural Armadillo | Split ring |
+| Analytic split ring | Neural split ring |
 | :---: | :---: |
-| [<img src="assets/example_results/fluids/armadillo_jet_full.webp" width="500" alt="Vorticity and smoothed speed around the neural Armadillo obstacle">](assets/example_results/fluids/armadillo_jet_full.webp) | [<img src="assets/example_results/fluids/split_ring_jet.webp" width="500" alt="Vorticity and speed through a slotted ring and around its interior island">](assets/example_results/fluids/split_ring_jet.pdf) |
+| [<img src="assets/example_results/fluids/split_ring_jet.webp" width="500" alt="Vorticity and speed through the analytic split ring and around its interior island">](assets/example_results/fluids/split_ring_jet.pdf) | [<img src="assets/example_results/fluids/neural_split_ring_jet.webp" width="500" alt="Vorticity and speed through the neural split ring and around its interior island">](assets/example_results/fluids/neural_split_ring_jet.pdf) |
 
-The analytic crescents, neural double moon, and split ring use different constant streamfunctions on their solid banks to drive flow through the openings. The neural double moon uses the analytic crescent wall values, with 4,096 walks per query for the cached boundary contribution and 48 per query per frame for the vorticity contribution. [Full neural double-moon video (MP4)](assets/example_results/fluids/double_moon_jet.mp4)
+The crescent and split-ring runs use different constant streamfunctions on their solid banks to drive flow through the openings. The neural runs use their respective analytic wall values, with 4,096 walks per query for the cached boundary contribution and 48 per query per frame for the vorticity contribution. [Full neural double-moon video (MP4)](assets/example_results/fluids/double_moon_jet.mp4) · [Full neural split-ring video (MP4)](assets/example_results/fluids/neural_split_ring_jet.mp4)
+
+| Neural Armadillo |
+| :---: |
+| [<img src="assets/example_results/fluids/armadillo_jet_full.webp" width="500" alt="Vorticity and smoothed speed around the neural Armadillo obstacle">](assets/example_results/fluids/armadillo_jet_full.webp) |
 
 The Armadillo loop samples 101 frames from the full 800-frame run on a 1024 × 512 grid with 48 walks per query.
 
