@@ -13,7 +13,7 @@ from utils.factories import add_factory, check_surface, factory_value, geometry_
 from utils.video import video_writer
 from examples.vtk_scene import palette
 from examples.wos.common import volume_path
-from .channel import ANALYTIC_JET_SHAPES, analytic_gallery_jet, channel_jet, run
+from .channel import ANALYTIC_JET_SHAPES, analytic_gallery_jet, channel_jet, obstacle_jet, run
 
 
 def field_pixels(field, inside, table, bottom, top):
@@ -48,16 +48,18 @@ def save_preview(path, omega, speed, inside, panels, times):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--shape", choices=ANALYTIC_JET_SHAPES,
-                        help="built-in obstacle (default: star)")
+    parser.add_argument("--shape", choices=("armadillo", *ANALYTIC_JET_SHAPES),
+                        help="built-in obstacle (default: armadillo)")
     add_factory(parser, "obstacle")
     args = parser.parse_args(argv)
     if args.shape and args.obstacle:
         parser.error("choose either --shape or --obstacle")
-    shape = args.shape or "star"
+    shape = args.shape or "armadillo"
     name = geometry_name(args, "obstacle", "jet") if args.obstacle else f"{shape}_jet"
     try:
-        if not args.obstacle:
+        if shape == "armadillo" and not args.obstacle:
+            scene = obstacle_jet(args)
+        elif not args.obstacle:
             scene = analytic_gallery_jet(shape)
         else:
             obstacle = check_surface(factory_value(args, "obstacle"), 2, "signed_value", "empty_sphere")

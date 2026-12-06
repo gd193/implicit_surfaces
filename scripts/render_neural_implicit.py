@@ -34,7 +34,7 @@ class MLPParams(NamedTuple):
     w4: "jnp.ndarray"; b4: "jnp.ndarray"
 
 
-def train_surface(*, target="torus", hidden=64, train_steps=2000, train_batch=10000,
+def train_surface(*, interval_representation, target="torus", hidden=64, train_steps=2000, train_batch=10000,
                   lr=1e-2, seed=2):
     """Fit the target field and return a surface and its trained parameters."""
     import jax
@@ -121,6 +121,7 @@ def train_surface(*, target="torus", hidden=64, train_steps=2000, train_batch=10
         fn=neural_network,
         level_set=0.0,
         dim=3,
+        interval_representation=interval_representation,
     )
     return surface, params
 
@@ -139,7 +140,7 @@ def main():
 
     surface, params = train_surface(target=args.target, hidden=args.hidden,
                                     train_steps=args.train_steps, train_batch=args.train_batch,
-                                    lr=args.lr, seed=args.seed)
+                                    lr=args.lr, seed=args.seed, interval_representation="endpoints")
     # --- Camera + render ----------------------------------------------------
     camera = Camera.setup_Camera(
         image_width=args.width,

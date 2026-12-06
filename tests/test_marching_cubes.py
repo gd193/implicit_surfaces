@@ -101,7 +101,8 @@ def test_autobound_plane_accepted_at_root(factory):
     pytest.importorskip("jnp_bounds")
     from surfaces.implicit.jnp_bounded import jnpboundedImplicit
     surface = jnpboundedImplicit(autobounds_max_degree=2, use_warp=False,
-                                 fn=lambda p, x: x[2] + p, level_set=.25, dim=3)
+                                 fn=lambda p, x: x[2] + p, level_set=.25, dim=3,
+                                 interval_representation="endpoints")
     mesh, unresolved = factory(surface, BOUNDS, tolerance=.01, max_depth=0)(jnp.float32(.125))
     if factory is make_marching_cubes:
         assert mesh.elements.shape == (2, 3) and mesh.vertices.shape == (4, 3)

@@ -32,7 +32,10 @@ def main():
                 parser.error("the scene factory supplies its own surface")
             problem = factory_value(args, "scene")
         else:
-            pair = factory_value(args, "surface", geometry.twisted_torus if args.experiment == "twisted-torus" else None)
+            built_in = None
+            if args.experiment == "twisted-torus":
+                built_in = lambda: geometry.twisted_torus(interval_representation="endpoints")
+            pair = factory_value(args, "surface", built_in)
             name = geometry_name(args, "surface", "fluid_twisted_torus" if not args.surface else "fluid_interior")
             problem = interior.interior_flow(pair, name, args.surface or "Neural twisted torus (twist 10)")
         check_surface((problem["surface"], problem["params"]), 3, "signed_value", "empty_sphere")

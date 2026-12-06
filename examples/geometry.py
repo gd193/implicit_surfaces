@@ -125,6 +125,8 @@ def saturn():
 def _network_surface(field, dim, surface_type, options):
     if surface_type is None:
         # The shipped models have no declared global Lipschitz constant.
+        if "interval_representation" not in options:
+            raise ValueError('Taylor bounds require interval_representation="endpoints" or "midpoint_radius"')
         from surfaces.implicit.jnp_bounded import jnpboundedImplicit
         options.setdefault("autobounds_max_degree", 2)
         options.setdefault("level_set", 0.)
@@ -134,10 +136,18 @@ def _network_surface(field, dim, surface_type, options):
 
 
 def twisted_torus(checkpoint=None, surface_type=None, **options):
-    from scripts.train_twisted_torus import load_field
+    from utils.softplus_field import load_field
     if checkpoint is None:
         checkpoint = Path(__file__).resolve().parents[1] / "assets/models/twisted_torus_twist10_softplus_64k.npz"
     return _network_surface(load_field(checkpoint), 3, surface_type, options)
+
+
+def armadillo_outline(checkpoint=None, surface_type=None, scale=1., **options):
+    """Learned front-view silhouette, uniformly scaled about the origin."""
+    from utils.softplus_field import load_field
+    if checkpoint is None:
+        checkpoint = Path(__file__).resolve().parents[1] / "assets/models/armadillo_outline.npz"
+    return _network_surface(load_field(checkpoint, scale), 2, surface_type, options)
 
 
 def eqx_surface(checkpoint, activation="softplus", dtype="float32", surface_type=None, **options):

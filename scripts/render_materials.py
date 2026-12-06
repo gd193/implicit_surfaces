@@ -62,7 +62,7 @@ def neural_scene(width, height):
     from surfaces.implicit.lipschitz import sdfImplicit
     from utils.helpers import geometric_termination_criterion
 
-    surface, params = twisted_torus()
+    surface, params = twisted_torus(interval_representation="endpoints")
     camera = Camera.setup_Camera(width, height, 38., jnp.array([1.4, .31, 1.9]),
                                  jnp.zeros(3), jnp.array([0., 1., 0.]))
     floor_y = -.70

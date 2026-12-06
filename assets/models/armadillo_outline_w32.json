@@ -1,0 +1,23 @@
+{
+  "mesh": "assets/meshes/armadillo.obj",
+  "resolution": 1025,
+  "steps": 64000,
+  "batch_size": 2048,
+  "hidden": 32,
+  "depth": 4,
+  "beta": 10.0,
+  "lr": 0.002,
+  "seed": 7,
+  "target": "xy_silhouette",
+  "domain": [
+    -1,
+    1
+  ],
+  "activation": "scaled_softplus",
+  "format_version": 1,
+  "training_seconds": 14.58943616785109,
+  "evaluation_resolution": 513,
+  "silhouette_iou": 0.9805238254552406,
+  "validation_mae": 0.0027783187106251717,
+  "inference_max_abs_error": 3.2782554626464844e-07
+}

@@ -1,18 +1,20 @@
 """Run a 2D vorticity evolution scene."""
 import argparse
 
-from examples.geometry import jet_star
 from examples.fluids.stages import add_stage_options, volume_stages
-from utils.factories import add_factory, check_surface, factory_value, geometry_name
+from utils.factories import add_factory, check_surface, factory_value
 from . import channel, curved_channel
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     scenes = parser.add_subparsers(dest="experiment", required=True)
-    star = scenes.add_parser("star-channel", help="jet past a star")
-    add_stage_options(star)
-    add_factory(star, "obstacle")
+    jet = scenes.add_parser("jet", help="jet past the neural armadillo outline")
+    add_stage_options(jet)
+    add_factory(jet, "obstacle")
+    jet.add_argument("--grid", type=int, nargs=2, metavar=("NX", "NY"), default=(128, 64))
+    jet.add_argument("--steps", type=int, default=3)
+    jet.add_argument("--walks", type=int, default=64, help="walks per point (even, sampled in pairs)")
     custom = scenes.add_parser("channel", help="channel with user-defined geometry, inflow and wall data")
     add_stage_options(custom)
     add_factory(custom, "scene")
@@ -25,8 +27,7 @@ def main():
         if args.experiment == "channel":
             problem = factory_value(args, "scene")
         else:
-            obstacle = check_surface(factory_value(args, "obstacle", jet_star), 2, "signed_value", "empty_sphere")
-            problem = channel.channel_jet(obstacle, geometry_name(args, "obstacle", "fluid_2d"), args.obstacle or "a star")
+            problem = channel.obstacle_jet(args, args.grid, args.steps, args.walks)
         check_surface((problem["surface"], problem["geometry"]), 2, "signed_value", "empty_sphere")
         channel.run(**problem, stages=volume_stages(problem["name"], args))
     except (ValueError, ImportError, AttributeError) as exc:

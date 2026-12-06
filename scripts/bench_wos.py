@@ -271,7 +271,10 @@ def run_method(label, surface):
     print(f'  saved → {method_dir}/u.npz', flush=True)
 
 
-surface = jnpboundedImplicit(autobounds_max_degree=2, fn=field, level_set=args.isolevel, dim=3)
+surface = jnpboundedImplicit(
+    autobounds_max_degree=2, fn=field, level_set=args.isolevel, dim=3,
+    interval_representation="endpoints",
+)
 label = f"autobound deg-2 ({surface.implementation})"
 print(f"\n[{label}]", flush=True)
 run_method(label, surface)

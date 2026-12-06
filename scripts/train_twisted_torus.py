@@ -3,7 +3,7 @@
 The target is the original notebooks' twisted field (not an exact SDF after
 warping). The example surface factory also works with render_orbit.py:
   --surface examples.geometry:twisted_torus
-  --surface-kwargs '{"checkpoint":"assets/models/twisted_torus_twist10_softplus_64k.npz"}'
+  --surface-kwargs '{"checkpoint":"assets/models/twisted_torus_twist10_softplus_64k.npz","interval_representation":"endpoints"}'
 """
 from __future__ import annotations
 
@@ -12,39 +12,10 @@ import json
 import os
 from pathlib import Path
 import sys
-import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-
-def check_inference(params, beta):
-    """Check compiled and single-point inference against a small NumPy reference."""
-    import jax
-    import jax.numpy as jnp
-    import numpy as np
-    xs = np.random.default_rng(123).uniform(-1., 1., (16, 3)).astype(np.float32)
-    reference = xs
-    for w, b in params[:-1]:
-        reference = np.logaddexp(0., beta*(reference@np.asarray(w)+np.asarray(b)))/beta
-    reference = reference@np.asarray(params[-1][0])+np.asarray(params[-1][1])
-    predictions = jax.jit(lambda x: network(params, x, beta))(jnp.asarray(xs))
-    dynamic = jax.jit(network, static_argnums=2)(params, jnp.asarray(xs), beta)
-    point_fn = jax.jit(lambda x: network(params, x, beta))
-    single = jnp.stack([point_fn(jnp.asarray(x)) for x in xs])
-    for result in (predictions, dynamic, single):
-        np.testing.assert_allclose(result, reference, atol=2e-5, rtol=2e-5,
-            err_msg='Compiled MLP inference disagrees with the NumPy reference')
-    return max(float(np.max(np.abs(np.asarray(result)-reference)))
-               for result in (predictions, dynamic, single))
-
-
-def network(params, x, beta=10.):
-    import jax
-    for weight, bias in params[:-1]:
-        # Scale both affine terms explicitly: XLA 0.11 GPU GEMM rewriting
-        # can turn beta*(x@weight+bias) into beta*(x@weight)+bias.
-        x = jax.nn.softplus(x @ (beta * weight) + beta * bias) / beta
-    return x @ params[-1][0] + params[-1][1]
+from utils.softplus_field import check_inference, network, save_checkpoint, train
 
 
 def twisted_torus(x, major=0.5, minor=0.2, twist=5.):
@@ -55,30 +26,6 @@ def twisted_torus(x, major=0.5, minor=0.2, twist=5.):
     v = s*x[..., 0] + c*x[..., 2]
     radial = jnp.sqrt(u*u + x[..., 1]**2) - major
     return jnp.sqrt(radial*radial + v*v) - minor
-
-
-def load_field(checkpoint):
-    """Restore the scalar Softplus field independently of its query implementation."""
-    import jax
-    import jax.numpy as jnp
-    import numpy as np
-    jax.config.update('jax_default_matmul_precision', 'highest')
-    with np.load(checkpoint, allow_pickle=False) as data:
-        metadata = json.loads(str(data['metadata']))
-        weights = tuple((jnp.asarray(data[f'w{i}']), jnp.asarray(data[f'b{i}']))
-                        for i in range(metadata['depth']+1))
-    check_inference(weights, metadata['beta'])
-    # Absorb the Softplus scale into affine weights. This is algebraically
-    # identical but avoids scalar interval broadcasts between bound layers.
-    beta = metadata['beta']
-    affine = tuple((w*beta if i == 0 else w/beta if i == len(weights)-1 else w,
-                    b*beta if i < len(weights)-1 else b)
-                   for i, (w, b) in enumerate(weights))
-    def field(_params, x):
-        for w, b in affine[:-1]:
-            x = jax.nn.softplus(x @ w + b)
-        return x @ affine[-1][0] + affine[-1][1]
-    return field
 
 
 def main() -> None:
@@ -113,43 +60,20 @@ def main() -> None:
         parser.error('--device must be gpu, gpu:N, or cpu')
     import jax
     import jax.numpy as jnp
-    import numpy as np
-    import optax
     jax.config.update('jax_default_matmul_precision', 'highest')
     device = jax.devices()[0]
     if args.device.startswith('gpu') and device.platform != 'gpu':
         raise RuntimeError('GPU training requested but JAX did not select a GPU')
     print(f'Training on {device}', flush=True)
-    widths = [3] + [args.hidden]*args.depth + [1]
-    keys = jax.random.split(jax.random.PRNGKey(args.seed), args.depth+2)
-    params = tuple((jax.nn.initializers.glorot_uniform()(keys[i], (a, b)), jnp.zeros(b))
-                   for i, (a, b) in enumerate(zip(widths[:-1], widths[1:])))
-    optimizer = optax.adam(optax.cosine_decay_schedule(args.lr, args.steps, alpha=0.1))
-    state = optimizer.init(params)
-    target = lambda x: twisted_torus(x, args.major, args.minor, args.twist)
 
-    def loss_fn(p, xs, ys):
-        error = network(p, xs, args.beta)[..., 0] - ys
-        # Preserve the global field while giving the zero set more influence.
-        weights = 1. + 9.*jnp.exp(-(ys/0.06)**2)
-        return jnp.mean(weights*error**2) / jnp.mean(weights)
+    def target(x):
+        return twisted_torus(x, args.major, args.minor, args.twist)
 
-    @jax.jit
-    def step(p, opt_state, key):
-        key, subkey = jax.random.split(key)
-        xs = jax.random.uniform(subkey, (args.batch_size, 3), minval=-args.domain, maxval=args.domain)
-        loss, grads = jax.value_and_grad(loss_fn)(p, xs, target(xs))
-        updates, opt_state = optimizer.update(grads, opt_state, p)
-        return optax.apply_updates(p, updates), opt_state, key, loss
+    def sample_batch(key):
+        xs = jax.random.uniform(key, (args.batch_size, 3), minval=-args.domain, maxval=args.domain)
+        return xs, target(xs)
 
-    key = keys[-1]
-    started = time.perf_counter()
-    for i in range(args.steps):
-        params, state, key, loss = step(params, state, key)
-        if i % max(1, args.steps//20) == 0 or i == args.steps-1:
-            print(f'Step {i+1}/{args.steps}: weighted MSE {float(loss):.7g}', flush=True)
-    jax.block_until_ready(params)
-    elapsed = time.perf_counter()-started
+    params, elapsed = train(3, args, sample_batch)
     inference_error = check_inference(params, args.beta)
     eval_key, surface_key = jax.random.split(jax.random.PRNGKey(args.seed+1000))
     xs = jax.random.uniform(eval_key, (100000, 3), minval=-args.domain, maxval=args.domain)
@@ -172,14 +96,7 @@ def main() -> None:
                     validation_mse=float(jnp.mean(error**2)), validation_mae=float(jnp.mean(jnp.abs(error))),
                     surface_residual_mae=float(jnp.mean(surface_error)),
                     surface_residual_p95=float(jnp.quantile(surface_error, .95)))
-    arrays = {f'{name}{i}': np.asarray(value) for i, pair in enumerate(params)
-              for name, value in zip(('w', 'b'), pair)}
-    if not all(np.all(np.isfinite(v)) for v in arrays.values()):
-        raise RuntimeError('training produced nonfinite weights')
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    with args.out.open('wb') as output:
-        np.savez_compressed(output, **arrays, metadata=json.dumps(metadata))
-    args.out.with_suffix('.json').write_text(json.dumps(metadata, indent=2)+'\n')
+    save_checkpoint(args.out, params, metadata)
     print(json.dumps(metadata, indent=2), flush=True)
     print(f'Saved {args.out}', flush=True)
 

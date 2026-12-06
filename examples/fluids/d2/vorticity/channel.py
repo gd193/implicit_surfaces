@@ -30,7 +30,10 @@ from jax.scipy.ndimage import map_coordinates
 
 from examples.wos.common import load_volume, out_dir, plot_bc, volume_path
 from sphereWalker import WoSGradientIntegrator
-from examples.geometry import BoxWithoutObstacle, crescent_field, jet_star, primitive, split_ring, staggered_crescents
+from examples.geometry import (
+    BoxWithoutObstacle, armadillo_outline, crescent_field, jet_star, primitive, split_ring, staggered_crescents,
+)
+from utils.factories import check_surface, factory_value, geometry_name
 
 
 class Jet(NamedTuple):
@@ -241,6 +244,25 @@ def run(name, surface, geometry, psi_boundary, inflow, lo, hi, *, nx, ny, title,
         simulate()
     if render_now:
         render()
+
+
+def obstacle_jet(args, grid=(128, 64), steps=3, walks=64):
+    """Short jet run with the neural armadillo as the default obstacle."""
+    nx, ny = grid
+    if min(nx, ny) < 3 or steps < 1 or walks < 2 or walks % 2:
+        raise ValueError("jet requires grid sizes >= 3, positive steps, and a positive even walk count")
+    # Match the channel blockage of the radius-0.35 gallery star.
+    obstacle = check_surface(
+        factory_value(args, "obstacle", lambda: armadillo_outline(scale=.36, interval_representation="endpoints")),
+        2, "signed_value", "empty_sphere",
+    )
+    name = geometry_name(args, "obstacle", "jet") if args.obstacle else "armadillo_jet_scale0.36"
+    scene = channel_jet(obstacle, f"{name}_{nx}x{ny}_{steps}f_{walks}w_upstream",
+                        args.obstacle or "the neural armadillo")
+    # Shrink the buffer as the last walks finish to avoid evaluating mostly empty batches.
+    scene.update(nx=nx, ny=ny, steps=steps, n_walks=walks, paired=True,
+                 max_active_states=16_384, n_compactions=4, init_trust_region_size=.25)
+    return scene
 
 
 def channel_jet(pair, name, label):

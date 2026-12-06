@@ -21,7 +21,7 @@ training factory used by the still-image example.
 
 ```sh
 python scripts/render_orbit.py --surface scripts.render_neural_implicit:train_surface \
-  --surface-kwargs '{"target":"torus","train_steps":2000}' --out neural_implicit.gif
+  --surface-kwargs '{"target":"torus","train_steps":2000,"interval_representation":"endpoints"}' --out neural_implicit.gif
 ```
 
 To supply a surface, write a Python factory returning `(surface, params)`:
@@ -110,7 +110,7 @@ python scripts/train_twisted_torus.py --device gpu --twist 10 --steps 64000 \
 WARP_CACHE_PATH=/tmp/warp-cache XLA_PYTHON_CLIENT_PREALLOCATE=false \
 python scripts/render_orbit.py --device gpu \
   --surface examples.geometry:twisted_torus \
-  --surface-kwargs '{"checkpoint":"assets/models/twisted_torus_twist10_softplus_64k.npz"}' \
+  --surface-kwargs '{"checkpoint":"assets/models/twisted_torus_twist10_softplus_64k.npz","interval_representation":"endpoints"}' \
   --width 128 --height 128 --frames 36 --fps 12 --samples 2 \
   --radius 2.5 --height-offset 0.6 --bounds -1 -1 -1 1 1 1 \
   --epsilon 0.0003 --termination geometric --max-steps 256 --trust-region 0.25 \

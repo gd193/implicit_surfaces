@@ -71,8 +71,7 @@ class ImplicitSurface(abc.ABC):
             fn_val (jnp.ndarray)(,): f(x) − level_set at the current position
             radius (jnp.ndarray)(,): radius of the largest provably-empty sphere
             next_trust_region_size (jnp.ndarray)(,): adaptive TR size for the *next* step.
-                Convention: grow when the empty sphere reached the TR boundary, shrink
-                otherwise, clipped to surface-specific [min_tr, max_tr].
+                The update rule and width limits are surface-specific.
         """
         raise NotImplementedError("This method should be implemented by subclasses.")
     

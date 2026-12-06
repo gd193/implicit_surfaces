@@ -207,13 +207,17 @@ def test_camera_jit_and_material_zero_ref_idx():
         assert bool(jnp.all(jnp.isfinite(out[0])))
 
 
-def test_autobound_empty_sphere_stops_at_nearest_quadratic_root():
+@pytest.mark.parametrize("interval_representation", ["endpoints", "midpoint_radius"])
+def test_autobound_empty_sphere_stops_at_nearest_quadratic_root(interval_representation):
     pytest.importorskip("jnp_bounds")
     from surfaces.implicit.jnp_bounded import jnpboundedImplicit
 
     # Quadratic coefficient eigenvalues (3, 0, 0). The nearest zero is at |x| = 1.
-    surface = jnpboundedImplicit(fn=lambda p, x: 3 * x[0] ** 2 - 3,
-                                 dim=3, level_set=0., autobounds_max_degree=2, use_warp=False)
+    surface = jnpboundedImplicit(
+        fn=lambda p, x: 3 * x[0] ** 2 - 3,
+        dim=3, level_set=0., autobounds_max_degree=2, use_warp=False,
+        interval_representation=interval_representation,
+    )
     _, radius, _ = jax.jit(surface.empty_sphere)(None, jnp.zeros(3), 4.)
     assert float(radius) == pytest.approx(1., abs=1e-6)
 
@@ -225,12 +229,52 @@ def test_autobound_empty_sphere_nearly_isotropic_quadratic():
     surface = jnpboundedImplicit(
         fn=lambda p, x: p * x[0]**2 + x[1]**2 + x[2]**2 - 1.,
         dim=3, level_set=0., autobounds_max_degree=2, use_warp=False,
+        interval_representation="endpoints",
     )
     p = np.float32(1.0003)
     _, radius, _ = jax.jit(surface.empty_sphere)(p, jnp.zeros(3, jnp.float32), 4.)
     nearest_zero = 1 / np.sqrt(float(p))
     assert float(radius) <= nearest_zero
     np.testing.assert_allclose(radius, nearest_zero, rtol=2e-7)
+
+
+@pytest.mark.parametrize("interval_representation", ["endpoints", "midpoint_radius"])
+@pytest.mark.parametrize("affine", [False, True])
+def test_autobound_queries_with_lower_degree_enclosures(affine, interval_representation):
+    pytest.importorskip("jnp_bounds")
+    from surfaces.implicit.jnp_bounded import jnpboundedImplicit
+
+    def field(offset, x):
+        return offset + x[0] if affine else offset
+
+    surface = jnpboundedImplicit(
+        2, fn=field, dim=2, level_set=0., interval_representation=interval_representation,
+    )
+    point = jnp.zeros(2, dtype=jnp.float32)
+    offset = jnp.float32(.25)
+    lower, upper = point - .5, point + .5
+    direction = jnp.array([-1., 0.], dtype=point.dtype)
+    residual, radius, _ = jax.jit(surface.empty_sphere)(offset, point, 1.)
+    np.testing.assert_allclose(residual, .25)
+    np.testing.assert_allclose(radius, .25 if affine else .5)
+
+    _, step, exits, grad = jax.jit(surface.ray_step_with_grad)(offset, point, direction, 1.)
+    np.testing.assert_allclose(step, .98 * (.25 if affine else .5))
+    assert bool(exits) != affine
+    np.testing.assert_array_equal(grad, [int(affine), 0])
+
+    field_lower, field_upper = jax.jit(surface.box_bounds)(offset, lower, upper)
+    assert field_lower <= (.25 - .5 if affine else .25)
+    assert field_upper >= (.25 + .5 if affine else .25)
+
+    signs = jax.jit(surface.classify_subcubes)(
+        offset, lower, upper, jnp.stack([lower, point]), jnp.stack([point, upper])
+    )
+    np.testing.assert_array_equal(signs, [0 if affine else 1, 1])
+    for bound in jax.jit(surface.box_grad_bounds)(offset, lower, upper):
+        np.testing.assert_array_equal(bound, grad)
+    for bound in jax.jit(surface.box_hessian_bounds)(offset, lower, upper):
+        np.testing.assert_array_equal(bound, np.zeros((2, 2)))
 
 
 @pytest.mark.parametrize("dim", [1, 2, 3])
@@ -242,6 +286,7 @@ def test_autobound_empty_sphere_constant_enclosure(dim):
         fn=lambda p, x: p[0] * x[0]**2 + p[1],
         dim=dim, level_set=1., autobounds_max_degree=2, use_warp=False,
         max_trust_region_size=8.,
+        interval_representation="endpoints",
     )
     query = jax.jit(surface.empty_sphere)
     origin = jnp.zeros(dim)
@@ -259,3 +304,33 @@ def test_autobound_empty_sphere_constant_enclosure(dim):
     assert float(residual) == 0.
     assert float(radius) == 0.
     assert float(next_width) == 2.
+
+
+def test_autobound_empty_sphere_damped_ratio_uses_uncapped_radius():
+    pytest.importorskip("jnp_bounds")
+    from surfaces.implicit.jnp_bounded import jnpboundedImplicit
+
+    def field(params, x):
+        slope, curvature = params
+        return slope * x[0] + curvature * x[1]**2 + (1. - slope)
+
+    options = dict(fn=field, dim=2, level_set=0., autobounds_max_degree=2, use_warp=False,
+                   min_trust_region_size=.6, max_trust_region_size=3.,
+                   interval_representation="endpoints")
+    baseline = jnpboundedImplicit(**options)
+    damped = jnpboundedImplicit(**options, trust_region_update="damped_ratio")
+    positions = jnp.array([
+        [.32, 0.], [.5, 0.], [.72, 0.], [0., 0.], [0., 0.], [4., 0.], [0., 0.],
+    ])
+    widths = jnp.array([1., 1., 1., 1., 2., 2., 1.])
+    # Keep the quadratic Taylor layout with zero curvature in these queries.
+    params = jnp.array([[1., 0.]] * 6 + [[0., 0.]])
+    fixed_query = jax.jit(jax.vmap(baseline.empty_sphere))
+    damped_query = jax.jit(jax.vmap(damped.empty_sphere))
+    residual, radius, next_width = damped_query(params, positions, widths)
+    fixed_residual, fixed_radius, fixed_width = fixed_query(params, positions, widths)
+
+    np.testing.assert_array_equal(residual, fixed_residual)
+    np.testing.assert_array_equal(radius, fixed_radius)
+    np.testing.assert_allclose(next_width, [.8, 1., 1.2, .6, 1., 3., 2.], atol=1e-7)
+    np.testing.assert_allclose(fixed_width, [.6, .6, 1.5, .6, 1., 3., 1.5], atol=1e-7)

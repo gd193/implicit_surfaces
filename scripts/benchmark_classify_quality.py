@@ -111,7 +111,8 @@ if args.width is None:
 # ----------------------------------------------------------------------------
 def build_autobound(max_degree, precision_mode=None):
     return jnpboundedImplicit(autobounds_max_degree=max_degree, fn=field,
-                             level_set=0.0, dim=3, precision_mode=precision_mode)
+                             level_set=0.0, dim=3, precision_mode=precision_mode,
+                             interval_representation="endpoints")
 
 
 methods = {}

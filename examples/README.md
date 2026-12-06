@@ -165,9 +165,11 @@ def make_problem(major=0.6):
                 source=lambda x: jnp.zeros_like(x))
 ```
 
-The neural factories `examples.geometry:twisted_torus` (NPZ) and `examples.geometry:eqx_surface`
+The neural factories `examples.geometry:armadillo_outline` (2D NPZ), `examples.geometry:twisted_torus` (3D NPZ), and `examples.geometry:eqx_surface`
 (dense Equinox stream, including `assets/models/bunny_softplus.eqx`) default to degree-two
-Taylor bounds. Both accept a different `surface_type` and pass its constructor options through.
+Taylor bounds. When selecting one of these factories for Taylor bounds, supply
+`interval_representation="endpoints"` or `interval_representation="midpoint_radius"` in the
+factory options. They accept a different `surface_type` and pass its constructor options through.
 For a network with a known global Lipschitz constant, pass that constant as `lipschitz_bound`.
 For example, for an Equinox Softplus network certified to be 1-Lipschitz:
 
@@ -184,7 +186,7 @@ is in field-residual units.
 
 | Formulation | 2D | 3D |
 | --- | --- | --- |
-| Vorticity evolution | Jet past a star, curved channel | Interior torus and twisted torus, exterior smoke around a torus or sphere |
+| Vorticity evolution | Jet past the neural armadillo outline, curved channel | Interior torus and twisted torus, exterior smoke around a torus or sphere |
 | Velocity evolution with pressure projection | No current example | Historical prototype removed in commit `fc5a636` |
 
 Run `python -m examples.fluids.d2.vorticity --help` or `python -m examples.fluids.d3.vorticity --help` to list scenes. Use `SCENE --help` for scene options.

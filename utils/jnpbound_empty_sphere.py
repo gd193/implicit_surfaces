@@ -164,6 +164,16 @@ def empty_sphere_2nd_order_tensor(taylor_enclosure: MixedIntervalPolynomial,
                                   upper_or_lower: Union[float, jnp.ndarray], 
                                   dim: int, 
                                   isolevel: float=0.0) -> jnp.ndarray:
+    if taylor_enclosure.degree < 2:
+        gap = taylor_enclosure[0] - isolevel
+        linear = jnp.concatenate((
+            jnp.abs(taylor_enclosure.real_coeffs[1:]),
+            max_abs(taylor_enclosure.interval_coeffs),
+        ), axis=0)
+        linear_bound = jnp.zeros_like(gap)
+        for component in linear:
+            linear_bound = jnp.hypot(linear_bound, component)
+        return _quadratic_radius(gap, linear_bound, 0.)
     if dim == 3:
         return bounded_dist_isosurf_2nd_order_3d(taylor_enclosure, upper_or_lower, isolevel)
     elif dim == 2:

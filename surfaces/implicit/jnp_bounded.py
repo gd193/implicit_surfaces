@@ -1,4 +1,4 @@
-from typing import Optional, Tuple, cast
+from typing import Literal, Optional, Tuple, cast
 
 import jax
 
@@ -14,7 +14,7 @@ import jax.numpy as jnp
 import jnp_bounds.autobounds as autobounds
 
 from .base import ImplicitSurface
-from jnp_bounds import interval_arithmetic as interval_arithmetic
+from jnp_bounds import interval_arithmetic
 from jnp_bounds import mixed_polynomials_arithmetic as polynomial_arithmetic
 from jnp_bounds.polynomial_roots import RootStatus, first_root, ray_envelope_roots
 from utils.jnpbound_empty_sphere import empty_sphere_2nd_order_tensor
@@ -26,10 +26,6 @@ def _scalar(value):
     if value.size != 1:
         raise ValueError(f"Expected one scalar field value, got {value.shape}")
     return value.reshape(())
-
-
-def _scalar_pair(value):
-    return tuple(_scalar(x) for x in interval_arithmetic.endpoints(value))
 
 
 def _interval_sign(lower, upper):
@@ -59,6 +55,9 @@ class jnpboundedImplicit(ImplicitSurface):
         max_trust_region_size: float = float("inf"),
         min_trust_region_size: float = 1e-6,
         precision_mode: str | None = None,
+        trust_region_update: Literal["grow_shrink", "damped_ratio"] = "grow_shrink",
+        *,
+        interval_representation: Literal["endpoints", "midpoint_radius"],
         **kwargs,
     ):
         """
@@ -68,13 +67,21 @@ class jnpboundedImplicit(ImplicitSurface):
             fn (Callable): A jnp autobound-able JAX function that defines the implicit surface.
             params (Optional[dict]): Additional parameters for the jnp autobound library.
             level_set (float): The level set value for the implicit surface.
-            grow_factor / shrink_factor / max_trust_region_size / min_trust_region_size:
-                Trust-region update for `empty_sphere` (used by `WoSIntegrator`).
-                Mirrors NIQ's interval_grow_fac / interval_shrink_fac /  hit_eps clip.
+            interval_representation: Required storage choice for Taylor enclosures and
+                range-query boxes, either `"endpoints"` or `"midpoint_radius"`.
+            trust_region_update: Rule for the next `empty_sphere` trust-region width.
+                `grow_shrink` uses fixed multipliers, while `damped_ratio` uses the square
+                root of the uncapped polynomial radius divided by the current half-width.
+            grow_factor / shrink_factor: Multipliers for the `grow_shrink` rule.
+            max_trust_region_size / min_trust_region_size: Width limits for either rule.
         """
+        if trust_region_update not in ("grow_shrink", "damped_ratio"):
+            raise ValueError(f"Unknown empty-sphere trust-region update {trust_region_update!r}")
         super().__init__(**kwargs)
         self.autobounds_max_degree = autobounds_max_degree
+        self._interval_representation = interval_representation
         self._derivative_builders = {}
+        self._trust_region_update = trust_region_update
         self._grow = float(grow_factor)
         self._shrink = float(shrink_factor)
         self._max_tr = float(max_trust_region_size)
@@ -85,8 +92,20 @@ class jnpboundedImplicit(ImplicitSurface):
             max_degree=self.autobounds_max_degree,
             composition_algorithm="specialized",
             composition_implementation=self.implementation,
+            interval_representation=self._interval_representation,
             precision_mode=precision_mode,
         )
+
+    def _box_range(self, polynomial, lower, upper, *, batched=False):
+        # Warp's range kernel starts at degree one. Constant derivative
+        # enclosures are common even when the value enclosure is quadratic.
+        value = polynomial_arithmetic.range_over_box(
+            polynomial,
+            interval_arithmetic.from_endpoints(lower, upper, like=polynomial.interval_coeffs),
+            implementation=self.implementation if polynomial.degree else "jax",
+            batched=batched,
+        )
+        return interval_arithmetic.endpoints(value)
 
     def _derivative_builder(self, derivative_axes):
         # Scalar forward derivatives avoid the bound walk's unsupported
@@ -110,15 +129,13 @@ class jnpboundedImplicit(ImplicitSurface):
                 differentiated_field = make_directional_derivative(
                     differentiated_field, derivative_axis
                 )
-            directional_derivative = differentiated_field
-
-            def derivative_function(params, x):
-                return directional_derivative(params, x)
 
             self._derivative_builders[derivative_axes] = autobounds.taylor_bounds(
-                derivative_function,
+                differentiated_field,
                 max_degree=self.autobounds_max_degree,
+                composition_algorithm="specialized",
                 composition_implementation="jax",
+                interval_representation=self._interval_representation,
             )
         return self._derivative_builders[derivative_axes]
 
@@ -145,12 +162,12 @@ class jnpboundedImplicit(ImplicitSurface):
                     "Function derivative bounds require supported derivative primitives; "
                     "differentiating the value enclosure is not a valid fallback"
                 ) from exc
-            derivative_ranges[derivative_axes] = _scalar_pair(
-                polynomial_arithmetic.range_over_box(
+            derivative_ranges[derivative_axes] = tuple(
+                _scalar(value)
+                for value in self._box_range(
                     derivative_enclosure.polynomial_enclosure,
                     -box_half_extents,
                     box_half_extents,
-                    implementation=self.implementation,
                 )
             )
         if order == 1:
@@ -192,7 +209,7 @@ class jnpboundedImplicit(ImplicitSurface):
 
         trust_region_widths = jnp.broadcast_to(trust_region_size, ray_origin.shape)
         taylor_bounds_result = self.taylor_bounds(
-            params, ray_origin, x_trust_region=None, trust_region_size=trust_region_widths
+            params, ray_origin, trust_region_size=trust_region_widths
         )
         polynomial_enclosure = taylor_bounds_result.polynomial_enclosure
 
@@ -205,28 +222,31 @@ class jnpboundedImplicit(ImplicitSurface):
         # Fixed linear Taylor coefficients give the center gradient for degree >=2.
         if self.autobounds_max_degree < 2:
             raise ValueError("ray queries with center gradients require Taylor degree >=2")
-        field_gradient = jnp.stack(
-            [
-                _scalar(
-                    polynomial_arithmetic.coefficient(
-                        polynomial_enclosure,
-                        tuple(int(input_axis == derivative_axis) for input_axis in range(self.dim)),
+        if polynomial_enclosure.degree == 0:
+            field_gradient = jnp.zeros_like(ray_origin)
+        else:
+            field_gradient = jnp.stack(
+                [
+                    _scalar(
+                        polynomial_arithmetic.coefficient(
+                            polynomial_enclosure,
+                            tuple(int(axis == derivative_axis) for axis in range(self.dim)),
+                        )
                     )
-                )
-                for derivative_axis in range(self.dim)
-            ]
-        )
+                    for derivative_axis in range(self.dim)
+                ]
+            )
 
         # Classify-first guard: bound the polynomial over the full TR. If decided
         # (hi < level OR lo > level), the surface cannot lie inside → take the full
         # forward exit step without root-finding, no shrink.
         trust_region_half_extents = trust_region_half_width * jnp.ones_like(ray_origin)
-        trust_region_value_lower_bound, trust_region_value_upper_bound = _scalar_pair(
-            polynomial_arithmetic.range_over_box(
+        trust_region_value_lower_bound, trust_region_value_upper_bound = (
+            _scalar(value)
+            for value in self._box_range(
                 polynomial_enclosure,
                 -trust_region_half_extents,
                 trust_region_half_extents,
-                implementation=self.implementation,
             )
         )
         trust_region_excludes_surface = jnp.logical_or(
@@ -251,7 +271,7 @@ class jnpboundedImplicit(ImplicitSurface):
             domain=(0.0, ray_exit_parameter),
             level=self.level_set,
             implementation=(
-                self.implementation if self.autobounds_max_degree <= 2 else "jax"
+                self.implementation if 1 <= polynomial_enclosure.degree <= 3 else "jax"
             ),
         )
         has_envelope_root, envelope_root_parameter = first_root(envelope_root_result)
@@ -307,13 +327,13 @@ class jnpboundedImplicit(ImplicitSurface):
         )
 
     def _box_polynomial(self, params, lower: jnp.ndarray, upper: jnp.ndarray):
-        """One Taylor pass over the AABB; reused by classify_box / box_bounds / box_*_bounds."""
+        """One Taylor pass over the AABB for box and subcube classification."""
         box_center = 0.5 * (lower + upper)
         box_half_extents = 0.5 * (upper - lower)
         # taylor_bounds expects trust_region_size such that the box is [center - tr/2, center + tr/2],
         # so tr = 2 * half_extent (per-axis). half_extent returned for downstream use.
         taylor_bounds_result = self.taylor_bounds(
-            params, box_center, x_trust_region=None, trust_region_size=2.0 * box_half_extents
+            params, box_center, trust_region_size=2.0 * box_half_extents
         )
         return taylor_bounds_result.polynomial_enclosure, box_half_extents
 
@@ -323,27 +343,14 @@ class jnpboundedImplicit(ImplicitSurface):
         Tighter than the default empty-sphere fallback: the trust region is per-axis,
         matching the box exactly, instead of the circumscribed sphere.
         """
-        polynomial_enclosure, box_half_extents = self._box_polynomial(params, lower, upper)
-        field_lower_bound, field_upper_bound = _scalar_pair(
-            polynomial_arithmetic.range_over_box(
-                polynomial_enclosure,
-                -box_half_extents,
-                box_half_extents,
-                implementation=self.implementation,
-            )
-        )
+        field_lower_bound, field_upper_bound = self.box_bounds(params, lower, upper)
         return _interval_sign(field_lower_bound - self.level_set, field_upper_bound - self.level_set)
 
     def box_bounds(self, params, lower, upper):
         polynomial_enclosure, box_half_extents = self._box_polynomial(params, lower, upper)
-        return _scalar_pair(
-            polynomial_arithmetic.range_over_box(
-                polynomial_enclosure,
-                -box_half_extents,
-                box_half_extents,
-                implementation=self.implementation,
-            )
-        )
+        return tuple(_scalar(bound) for bound in self._box_range(
+            polynomial_enclosure, -box_half_extents, box_half_extents
+        ))
 
     def box_grad_bounds(self, params, lower, upper):
         """Bound the gradient function independently over the box."""
@@ -367,15 +374,14 @@ class jnpboundedImplicit(ImplicitSurface):
         subbox_lower_offsets = sub_lowers - parent_box_center[None, :]
         subbox_upper_offsets = sub_uppers - parent_box_center[None, :]
 
-        value = polynomial_arithmetic.range_over_box(
+        bounds = self._box_range(
             polynomial_enclosure,
             subbox_lower_offsets,
             subbox_upper_offsets,
-            implementation=self.implementation,
             batched=True,
         )
         field_lower_bound, field_upper_bound = (
-            x.reshape(subbox_lower_offsets.shape[0]) for x in interval_arithmetic.endpoints(value)
+            bound.reshape(subbox_lower_offsets.shape[0]) for bound in bounds
         )
         return _interval_sign(field_lower_bound - self.level_set, field_upper_bound - self.level_set)
 
@@ -392,15 +398,13 @@ class jnpboundedImplicit(ImplicitSurface):
         Returns (field_residual, safe_radius, next_trust_region_size) for WoSIntegrator:
           * field_residual: f(x) − level_set
           * safe_radius: largest empty-sphere radius, clamped to TR/2
-          * next_trust_region_size: TR · grow_factor when the polynomial radius exceeds
-            TR/2 (including +inf), else TR · shrink_factor.
-            Clipped to [min_tr, max_tr].
+          * next_trust_region_size: next width from the selected update rule, clipped to
+            [min_tr, max_tr].
         """
         if self.autobounds_max_degree != 2:
             raise NotImplementedError("empty_sphere currently requires a degree-2 value enclosure")
-        taylor_bounds_result = self.taylor_bounds(
-            params, x, x_trust_region=None, trust_region_size=trust_region_size
-        )
+        trust_region_size = jnp.asarray(trust_region_size, dtype=x.dtype)
+        taylor_bounds_result = self.taylor_bounds(params, x, trust_region_size=trust_region_size)
         polynomial_enclosure = taylor_bounds_result.polynomial_enclosure
         field_value_at_center = _scalar(
             polynomial_arithmetic.coefficient(polynomial_enclosure, (0,) * self.dim)
@@ -414,16 +418,20 @@ class jnpboundedImplicit(ImplicitSurface):
             polynomial_enclosure, upper_lower_flag, dim=x.shape[0], isolevel=self.level_set
         ).squeeze()
         region_radius = trust_region_size * 0.5
-        outside_trust_region = radius > region_radius
         # Round finite polynomial radii one representable value toward zero.
         # Compute the margin from a detached value so the radius retains its JVP.
         finite_radius = jnp.where(jnp.isfinite(radius), radius, 0.)
         rounded = jax.lax.stop_gradient(finite_radius)
         margin = rounded - jnp.nextafter(rounded, jnp.zeros_like(rounded))
         safe_radius = jnp.minimum(radius - margin, region_radius)
-        # NIQ-style adaptive TR update.
-        next_trust_region_size = jnp.where(
-            outside_trust_region, trust_region_size * self._grow, trust_region_size * self._shrink
-        )
+        if self._trust_region_update == "damped_ratio":
+            # A zero width clips to the minimum regardless of the multiplier.
+            half_width = jnp.where(region_radius == 0, 1., region_radius)
+            multiplier = jnp.clip(jnp.sqrt(radius / half_width), 0.5, 2.0)
+            next_trust_region_size = trust_region_size * multiplier
+        else:
+            next_trust_region_size = jnp.where(
+                radius > region_radius, trust_region_size * self._grow, trust_region_size * self._shrink
+            )
         next_trust_region_size = jnp.clip(next_trust_region_size, self._min_tr, self._max_tr)
         return field_value_at_center - self.level_set, safe_radius, next_trust_region_size
