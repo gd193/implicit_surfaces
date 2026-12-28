@@ -39,7 +39,7 @@ weight_greens_fn_select = {
 }
 
 
-def walker_status(state, residual, radius, next_tr, eps, max_steps):
+def walker_status(state, residual, radius, next_reach, eps, max_steps):
     """A terminal condition is not automatically a boundary hit."""
     # TODO: Replace residual-based termination with a bounded closest-point
     # query: minimize ||y - x||^2 subject to F(y) = 0 using interval bounds
@@ -57,7 +57,7 @@ def walker_status(state, residual, radius, next_tr, eps, max_steps):
     exhausted = state.nSteps >= max_steps
     valid = (jnp.isfinite(residual) & jnp.isfinite(radius) & (radius >= 0)
              & jnp.all(jnp.isfinite(state.position)) & jnp.all(jnp.isfinite(state.w)))
-    valid &= hit | exhausted | (jnp.isfinite(next_tr) & (next_tr > 0))
+    valid &= hit | exhausted | (jnp.isfinite(next_reach) & (next_reach > 0))
     return jnp.asarray(jnp.where(~valid, WT.INVALID,
                        jnp.where(hit, WT.BOUNDARY_HIT,
                        jnp.where(exhausted, WT.MAX_STEPS, WT.ACTIVE))), dtype=jnp.int32)

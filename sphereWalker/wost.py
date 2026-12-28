@@ -19,6 +19,7 @@ from sphereWalker.walk import WalkIntegrator, check_broadcast
 from surfaces.implicit.base import ImplicitSurface
 from surfaces.implicit.lipschitz import sdfImplicit
 from surfaces.implicit.primitives.sdfnd import bbox_sdf, box_contact_count
+from surfaces.queries import EmptySphereQuery
 from utils.sampling_primitives import (
     sample_box_boundary_in_ball,
     sample_green_radius,
@@ -40,7 +41,7 @@ class WoStIntegrator(WalkIntegrator[StarWalkerState]):
     current WoS field-residual termination convention, not a distance certificate.
     """
 
-    def __init__(self, empty_sphere_fn, boundary_condition_fn, source_term_fn, dim, *,
+    def __init__(self, empty_sphere, boundary_condition_fn, source_term_fn, dim, *,
                  neumann_surface, max_radius=math.inf, neumann_condition_fn=None, **kwargs):
         if neumann_surface.dim != dim:
             raise ValueError("Neumann surface dimension must match the integrator")
@@ -54,33 +55,34 @@ class WoStIntegrator(WalkIntegrator[StarWalkerState]):
                 "nonzero Neumann data currently requires an analytic box sampling estimator")
         if math.isnan(max_radius) or max_radius <= 0:
             raise ValueError("max_radius must be positive")
-        super().__init__(empty_sphere_fn, boundary_condition_fn, source_term_fn, dim, **kwargs)
+        super().__init__(empty_sphere, boundary_condition_fn, source_term_fn, dim, **kwargs)
         self.neumann_surface = neumann_surface
+        self.neumann_sphere = EmptySphereQuery.from_surface(neumann_surface)
         self.max_radius = max_radius
         self.neumann_condition_fn = neumann_condition_fn
 
-    def integrate_batch(self, params, initial_position_batch, rng_key, init_trust_region_size,
+    def integrate_batch(self, params, initial_position_batch, rng_key, init_reach,
                         n_samples, *args, neumann_params, **kwargs):
         return super().integrate_batch(
             WoStParameters(params, neumann_params), initial_position_batch, rng_key,
-            init_trust_region_size, n_samples, *args, **kwargs)
+            init_reach, n_samples, *args, **kwargs)
 
     def pre_warm_compaction_buckets(self, params, initial_position_batch, rng_key,
-                                    init_trust_region_size, n_samples, *args, neumann_params, **kwargs):
+                                    init_reach, n_samples, *args, neumann_params, **kwargs):
         return super().pre_warm_compaction_buckets(
             WoStParameters(params, neumann_params), initial_position_batch, rng_key,
-            init_trust_region_size, n_samples, *args, **kwargs)
+            init_reach, n_samples, *args, **kwargs)
 
     def _problem_params(self, params: WoStParameters):
         return params.problem
 
-    def _get_initial_state(self, init_position_batch, rng_keys, init_tr, buffer_size):
+    def _get_initial_state(self, init_position_batch, rng_keys, init_reach, buffer_size):
         dtype = init_position_batch.dtype
         return StarWalkerState(
             position=init_position_batch,
             nSteps=jnp.zeros(buffer_size, jnp.int32),
             w=jnp.zeros((buffer_size,) + self._value_shape(dtype), dtype),
-            trust_region_size=jnp.full((buffer_size,), init_tr, dtype),
+            reach=jnp.full((buffer_size,), init_reach, dtype),
             rng_key=rng_keys,
             done_flag=jnp.zeros(buffer_size, bool),
             status=jnp.zeros(buffer_size, jnp.int32),
@@ -92,21 +94,21 @@ class WoStIntegrator(WalkIntegrator[StarWalkerState]):
         # A first ball must clear both boundaries; starts on either are invalid.
         # Validate both clearances before clipping: min(+inf, nclearance) would
         # otherwise hide an invalid Dirichlet radius.
-        nvalue, nclearance, n_next_tr = self.neumann_surface.empty_sphere(
-            params.neumann, state.position, state.trust_region_size)
+        nvalue, nclearance, n_next_reach = self.neumann_sphere(
+            params.neumann, state.position, state.reach)
         valid = (jnp.isfinite(query.radius) & (query.radius >= 0)
                  & jnp.isfinite(nvalue) & (nvalue < 0)
                  & jnp.isfinite(nclearance) & (nclearance >= 0))
         radius = jnp.minimum(jnp.minimum(query.radius, nclearance), self.max_radius)
-        # A limiting (or simultaneously stalled) Neumann enclosure proposes the retry region.
-        next_tr = jnp.where(
+        # A limiting (or simultaneously stalled) Neumann enclosure proposes the retry reach.
+        next_reach = jnp.where(
             nclearance < query.radius,
-            n_next_tr,
+            n_next_reach,
             jnp.where(nclearance == query.radius,
-                      jnp.minimum(n_next_tr, query.next_trust_region),
-                      query.next_trust_region),
+                      jnp.minimum(n_next_reach, query.next_reach),
+                      query.next_reach),
         )
-        return radius, valid, next_tr
+        return radius, valid, next_reach
 
     def _box_flux_contribution(self, params, state, radius):
         """Nonzero Neumann estimator for the supported analytic box."""
@@ -128,8 +130,8 @@ class WoStIntegrator(WalkIntegrator[StarWalkerState]):
         return jnp.where(weight > 0, weight * flux, 0.).astype(state.w.dtype)
 
     def _continuation_step(self, params, state, query):
-        residual, clearance, next_tr = query
-        status = walker_status(state, residual, clearance, next_tr, self.eps, self.max_steps)
+        residual, clearance, next_reach = query
+        status = walker_status(state, residual, clearance, next_reach, self.eps, self.max_steps)
         active = status == WT.ACTIVE
         dtype = state.position.dtype
         # Recognize exact wall points every step, not only reported hits: starts,
@@ -142,7 +144,7 @@ class WoStIntegrator(WalkIntegrator[StarWalkerState]):
         normal_valid = jnp.all(jnp.isfinite(normal)) & (jnp.abs(jnp.linalg.norm(normal) - 1) < 1e-4)
         cap = jnp.minimum(clearance, self.max_radius)
         # Zero clearance is an undecided Dirichlet query: like WoS, stay put
-        # and retry with the next trust region.
+        # and retry with the next reach.
         stalled = active & (cap == 0)
         query_cap = jnp.where(active & ~stalled, cap, 1.0)
         star = self.neumann_surface.star_radius(
@@ -208,7 +210,7 @@ class WoStIntegrator(WalkIntegrator[StarWalkerState]):
             # Stalls count toward max_steps, as in WoS.
             nSteps=state.nSteps + active.astype(jnp.int32),
             w=jnp.where(advance, state.w + contribution, state.w),
-            trust_region_size=jnp.where(active, next_tr, state.trust_region_size),
+            reach=jnp.where(active, next_reach, state.reach),
             rng_key=next_key,
             on_neumann=jnp.where(advance, hit.status == T.HIT, state.on_neumann),
             normal=jnp.where(advance, hit.normal, state.normal),

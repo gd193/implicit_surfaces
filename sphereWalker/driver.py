@@ -68,7 +68,7 @@ class MCIntegrator(Generic[StateT], abc.ABC):
 
     @abc.abstractmethod
     def _get_initial_state(self, init_position_batch: jnp.ndarray, rng_keys: jnp.ndarray,
-                           init_tr: float, buffer_size: int) -> StateT:
+                           init_reach: float, buffer_size: int) -> StateT:
         """Fresh batched states at the given positions."""
 
     @abc.abstractmethod
@@ -78,19 +78,19 @@ class MCIntegrator(Generic[StateT], abc.ABC):
     # Number of walker states launched together from one starting point and key.
     _lanes_per_start = 1
 
-    def _launch_states(self, params, positions, keys, init_tr):
-        return self._get_initial_state(positions, keys, init_tr, positions.shape[0])
+    def _launch_states(self, params, positions, keys, init_reach):
+        return self._get_initial_state(positions, keys, init_reach, positions.shape[0])
 
     @partial(jax.jit, static_argnums=(0,))
-    def _launch_batch(self, params, positions, start_indices, rng_key, init_tr):
+    def _launch_batch(self, params, positions, start_indices, rng_key, init_reach):
         keys = jax.vmap(lambda i: jr.fold_in(rng_key, i))(start_indices)
-        return self._launch_states(params, positions, keys, init_tr)
+        return self._launch_states(params, positions, keys, init_reach)
 
-    def _initial_batch(self, params, positions, size, n_samples, key, init_tr):
+    def _initial_batch(self, params, positions, size, n_samples, key, init_reach):
         width = self._lanes_per_start
         starts = jnp.arange(size // width, dtype=jnp.int32)
         parents = starts // (n_samples // width)
-        states = self._launch_batch(params, positions[parents], starts, key, init_tr)
+        states = self._launch_batch(params, positions[parents], starts, key, init_reach)
         return states, jnp.repeat(parents, width)
 
     def _buffer_size(self, total, limit):
@@ -98,7 +98,7 @@ class MCIntegrator(Generic[StateT], abc.ABC):
         return size - size % self._lanes_per_start
 
     def _transition_state_phases(self, params: Any, states: StateT,
-                                 init_trust_region_size: float) -> StateT:
+                                 init_reach: float) -> StateT:
         """Multi-phase estimators move finished phases on here."""
         return states
 
@@ -175,7 +175,7 @@ class MCIntegrator(Generic[StateT], abc.ABC):
                                params: Any,
                                initial_position_batch: jnp.ndarray,
                                rng_key: jnp.ndarray,
-                               init_trust_region_size: float,
+                               init_reach: float,
                                # static configuration, except the dynamic
                                # np.int32 N_total_samples: problems of one
                                # padded size reuse the compiled kernel.
@@ -187,7 +187,7 @@ class MCIntegrator(Generic[StateT], abc.ABC):
         if self.print_progress:
             print(f"🔄 [JIT TRACING] _process_active_states called with active_buffer_size={active_buffer_size}")
 
-        current_states = self._transition_state_phases(params, current_states, init_trust_region_size)
+        current_states = self._transition_state_phases(params, current_states, init_reach)
         is_done = self._check_if_done(current_states, current_parents)
 
         sums, counts = current_accumulated_w
@@ -214,7 +214,7 @@ class MCIntegrator(Generic[StateT], abc.ABC):
             starts = next_task_index // width + jnp.minimum(offsets, n_launch // width - 1)
             parents = starts // (n_samples // width)
             states = self._launch_batch(params, initial_position_batch[parents], starts,
-                                        rng_key, init_trust_region_size)
+                                        rng_key, init_reach)
             return states, jnp.repeat(parents, width)
 
         # A full turnover (common for truncated walks) can replace the
@@ -258,7 +258,7 @@ class MCIntegrator(Generic[StateT], abc.ABC):
                                accumulated_w: Any, accumulated_nSteps: jnp.ndarray,
                                next_task_index: jnp.ndarray, params: Any,
                                initial_position_batch: jnp.ndarray, rng_key: jnp.ndarray,
-                               init_trust_region_size: float, active_buffer_size: int,
+                               init_reach: float, active_buffer_size: int,
                                N_total_samples: jnp.ndarray, n_samples: int, steps_between_refill: int,
                                unroll_loop: bool, rounds: int):
         """Dispatch existing refill rounds together, preserving each round's order."""
@@ -270,7 +270,7 @@ class MCIntegrator(Generic[StateT], abc.ABC):
             states, parents, accumulated_w, accumulated_nSteps, next_task_index, _ = carry
             states, parents, accumulated_w, accumulated_nSteps, counters = self._process_active_states(
                 states, parents, accumulated_w, accumulated_nSteps, next_task_index,
-                params, initial_position_batch, rng_key, init_trust_region_size,
+                params, initial_position_batch, rng_key, init_reach,
                 active_buffer_size, N_total_samples, n_samples, steps_between_refill, unroll_loop)
             return states, parents, accumulated_w, accumulated_nSteps, next_task_index + counters[0], counters
 
@@ -284,7 +284,7 @@ class MCIntegrator(Generic[StateT], abc.ABC):
                                     params: Any,
                                     initial_position_batch: jnp.ndarray,
                                     rng_key: jnp.ndarray,
-                                    init_trust_region_size: float,
+                                    init_reach: float,
                                     n_samples: int,
                                     steps_between_refill: int = 50,
                                     unroll_loop: bool = False,
@@ -321,7 +321,7 @@ class MCIntegrator(Generic[StateT], abc.ABC):
         next_task_index_dummy = np.int32(N_total_samples)  # same arg type as integrate_batch
 
         initial = self._initial_batch(params, positions_padded, active_buffer_size, n_samples,
-                                      rng_key, init_trust_region_size)
+                                      rng_key, init_reach)
 
         def dummy(size):
             return jax.tree.map(lambda x: x[:size], initial)
@@ -333,7 +333,7 @@ class MCIntegrator(Generic[StateT], abc.ABC):
                 continue
             out = self._process_active_states(
                 *dummy(buf), accumulated_w, accumulated_nSteps, next_task_index_dummy,
-                params, positions_padded, rng_key, init_trust_region_size,
+                params, positions_padded, rng_key, init_reach,
                 int(buf), np.int32(N_total_samples), n_samples, steps_between_refill, unroll_loop)
             jax.block_until_ready(out[0].position)
 
@@ -341,7 +341,7 @@ class MCIntegrator(Generic[StateT], abc.ABC):
             buf = int(active_buffer_size)
             out = self._process_refill_rounds(
                 *dummy(buf), accumulated_w, accumulated_nSteps, next_task_index_dummy,
-                params, positions_padded, rng_key, init_trust_region_size,
+                params, positions_padded, rng_key, init_reach,
                 buf, np.int32(N_total_samples), n_samples, steps_between_refill, unroll_loop,
                 rounds=int(refill_rounds))
             jax.block_until_ready(out[0].position)
@@ -361,7 +361,7 @@ class MCIntegrator(Generic[StateT], abc.ABC):
                         params: Any,
                         initial_position_batch: jnp.ndarray,
                         rng_key: jnp.ndarray,
-                        init_trust_region_size: float,
+                        init_reach: float,
                         n_samples: int,
                         steps_between_refill: int = 50,
                         unroll_loop: bool = False,
@@ -419,7 +419,7 @@ class MCIntegrator(Generic[StateT], abc.ABC):
         next_task_index = active_buffer_size
         active_count_int = active_buffer_size
         active_states, active_parent_indices = self._initial_batch(
-            params, positions_padded, active_buffer_size, n_samples, rng_key, init_trust_region_size)
+            params, positions_padded, active_buffer_size, n_samples, rng_key, init_reach)
 
         # Compaction schedule. Walk lengths are highly uneven (random walks
         # have a heavy tail), so during the drain phase a few stragglers can pin
@@ -473,7 +473,7 @@ class MCIntegrator(Generic[StateT], abc.ABC):
              counters) = process(
                 active_states, active_parent_indices, accumulated_w, accumulated_nSteps,
                 np.int32(next_task_index), params, positions_padded, rng_key,
-                init_trust_region_size, current_buffer_size, np.int32(N_total_samples), n_samples,
+                init_reach, current_buffer_size, np.int32(N_total_samples), n_samples,
                 steps_between_refill, unroll_loop, **round_options)
             if diag_log is not None:
                 jax.block_until_ready(active_states.position)

@@ -81,6 +81,6 @@ WARP_CACHE_PATH=/tmp/warp-cache python scripts/render_orbit.py --device gpu \
   --width 1080 --height 1080 --frames 36 --fps 12 --samples 2 \
   --max-active-states 4096 --radius 2.5 --height-offset 0.6 \
   --bounds -1 -1 -1 1 1 1 --epsilon 0.0003 --termination geometric \
-  --max-steps 256 --trust-region 0.25 \
+  --max-steps 256 --init-reach 0.125 \
   --out outputs/renders/twisted_torus_twist10_orbit_1080.gif
 ```

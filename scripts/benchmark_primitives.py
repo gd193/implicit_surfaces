@@ -11,8 +11,8 @@ For each (surface mode, primitive, batch size) cell:
 Four primitives covered today:
   * forward       — `surface(None, x)`  (raw MLP / fn)
   * classify_box  — `surface.classify_box(None, lower, upper)`
-  * empty_sphere  — `surface.empty_sphere(None, x, tr)`
-  * ray_step      — `surface.ray_step(None, x, dir, tr)`
+  * empty_sphere  — `surface.empty_sphere(None, x, reach)`
+  * ray_step      — `surface.ray_step(None, x, dir, reach)`
 
 Network selection mirrors the other benches: `--network <basename>` resolves
 `assets/models/<name>.eqx`.
@@ -74,7 +74,7 @@ p.add_argument("--n_warmup", type=int, default=2)
 p.add_argument("--n_timed", type=int, default=5)
 p.add_argument("--bbox_half", type=float, default=0.2,
                help="cube side / sphere radius / point sampling extent")
-p.add_argument("--init_tr", type=float, default=0.1)
+p.add_argument("--init_reach", type=float, default=0.05)
 p.add_argument("--seed", type=int, default=0)
 args = p.parse_args()
 if not (args.d2 or args.d3):
@@ -126,23 +126,23 @@ def make_inputs(prim, B, key):
         x = jr.uniform(key, (B, 3), minval=-args.bbox_half, maxval=args.bbox_half, dtype=DTYPE)
         return (x,)
     if prim == "classify_box":
-        c = jr.uniform(key, (B, 3), minval=-args.bbox_half + args.init_tr,
-                                     maxval=args.bbox_half - args.init_tr, dtype=DTYPE)
-        s = DTYPE(args.init_tr)
+        c = jr.uniform(key, (B, 3), minval=-args.bbox_half + args.init_reach,
+                                     maxval=args.bbox_half - args.init_reach, dtype=DTYPE)
+        s = DTYPE(args.init_reach)
         lo = c - s
         hi = c + s
         return (lo, hi)
     if prim == "empty_sphere":
         x = jr.uniform(key, (B, 3), minval=-args.bbox_half, maxval=args.bbox_half, dtype=DTYPE)
-        tr = jnp.full((B,), args.init_tr, dtype=DTYPE)
-        return (x, tr)
+        reach = jnp.full((B,), args.init_reach, dtype=DTYPE)
+        return (x, reach)
     if prim == "ray_step":
         k1, k2 = jr.split(key)
         x = jr.uniform(k1, (B, 3), minval=-args.bbox_half, maxval=args.bbox_half, dtype=DTYPE)
         d = jr.normal(k2, (B, 3), dtype=DTYPE)
         d = d / (jnp.linalg.norm(d, axis=-1, keepdims=True) + 1e-12)
-        tr = jnp.full((B,), args.init_tr, dtype=DTYPE)
-        return (x, d, tr)
+        reach = jnp.full((B,), args.init_reach, dtype=DTYPE)
+        return (x, d, reach)
 
 
 def make_callable(surface, prim):
@@ -152,9 +152,9 @@ def make_callable(surface, prim):
     elif prim == "classify_box":
         f = jax.vmap(lambda lo, hi: surface.classify_box(None, lo, hi))
     elif prim == "empty_sphere":
-        f = jax.vmap(lambda x, tr: surface.empty_sphere(None, x, tr))
+        f = jax.vmap(lambda x, reach: surface.empty_sphere(None, x, reach))
     elif prim == "ray_step":
-        f = jax.vmap(lambda x, d, tr: surface.ray_step(None, x, d, tr))
+        f = jax.vmap(lambda x, d, reach: surface.ray_step(None, x, d, reach))
     return jax.jit(f)
 
 
@@ -169,9 +169,6 @@ for variant_label, factory in variants:
     print(f"\n=== variant: {variant_label} ===", flush=True)
     surface = factory()
     for prim in args.primitives:
-        if prim == "empty_sphere" and surface.autobounds_max_degree != 2:
-            print("  [empty_sphere]: requires a degree-two enclosure")
-            continue
         try:
             cfn = make_callable(surface, prim)
         except Exception as e:
@@ -284,7 +281,7 @@ if args.record:
                         "batch_sizes": list(args.batch_sizes),
                         "by_batch_size": cells,
                         "bbox_half": float(args.bbox_half),
-                        "init_tr": float(args.init_tr),
+                        "init_reach": float(args.init_reach),
                     },
                     "system": {"gpu_index": os.environ.get("CUDA_VISIBLE_DEVICES")},
                     "seed": int(args.seed),

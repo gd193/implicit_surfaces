@@ -22,6 +22,12 @@ from sphereWalker import (
 from sphereWalker.types import WalkerTermination as WT
 from surfaces.implicit.lipschitz import sdfImplicit
 from surfaces.implicit.primitives import sphere_sdf
+from surfaces.queries import EmptySphereQuery
+from surfaces.step_policy import fixed_reach
+
+
+def _halve_unless_clear(reach, distance, clear):
+    return jnp.where(clear, reach, 0.5 * reach)
 
 
 def _unit_disk():
@@ -42,7 +48,7 @@ def test_wos_integrator_vector_pde_with_vector_source():
         return jnp.array([-4.0, -2.0], dtype=x.dtype)
 
     integrator = WoSIntegrator(
-        empty_sphere_fn=surface.empty_sphere,
+        empty_sphere=EmptySphereQuery.from_surface(surface),
         boundary_condition_fn=boundary_fn,
         source_term_fn=source_fn,
         dim=2,
@@ -54,7 +60,7 @@ def test_wos_integrator_vector_pde_with_vector_source():
         params,
         points,
         jr.PRNGKey(0),
-        init_trust_region_size=1.0,
+        init_reach=1.0,
         n_samples=8192,
         steps_between_refill=16,
         max_active_states=1024,
@@ -68,7 +74,7 @@ def test_wos_integrator_vector_pde_with_vector_source():
 def test_wos_integrator_scalar_shape_preserved_and_bad_source_rejected():
     surface, params = _unit_disk()
     scalar_wos = WoSIntegrator(
-        empty_sphere_fn=surface.empty_sphere,
+        empty_sphere=EmptySphereQuery.from_surface(surface),
         boundary_condition_fn=lambda x: jnp.asarray(1.0, dtype=x.dtype),
         source_term_fn=lambda x: jnp.asarray(0.0, dtype=x.dtype),
         dim=2,
@@ -79,7 +85,7 @@ def test_wos_integrator_scalar_shape_preserved_and_bad_source_rejected():
         params,
         jnp.zeros((1, 2), jnp.float32),
         jr.PRNGKey(1),
-        init_trust_region_size=1.0,
+        init_reach=1.0,
         n_samples=16,
         jit_buck_size=1,
     )
@@ -87,7 +93,7 @@ def test_wos_integrator_scalar_shape_preserved_and_bad_source_rejected():
     np.testing.assert_allclose(out.w, [[1.0]], atol=1e-6)
 
     bad_source_wos = WoSIntegrator(
-        empty_sphere_fn=surface.empty_sphere,
+        empty_sphere=EmptySphereQuery.from_surface(surface),
         boundary_condition_fn=lambda x: jnp.zeros(2, dtype=x.dtype),
         source_term_fn=lambda x: jnp.zeros(3, dtype=x.dtype),
         dim=2,
@@ -99,7 +105,7 @@ def test_wos_integrator_scalar_shape_preserved_and_bad_source_rejected():
             params,
             jnp.zeros((1, 2), jnp.float32),
             jr.PRNGKey(2),
-            init_trust_region_size=1.0,
+            init_reach=1.0,
             n_samples=4,
             jit_buck_size=1,
         )
@@ -116,7 +122,7 @@ def test_differential_wos_skips_active_lanes_and_matches_derivative():
         return surface.dirichlet_boundary_differential(p, x, g)
 
     integrator = DifferentialWoSIntegrator(
-        empty_sphere_fn=surface.empty_sphere,
+        empty_sphere=EmptySphereQuery.from_surface(surface),
         boundary_condition_fn=lambda x: jnp.asarray(0.0, dtype=x.dtype),
         source_term_fn=lambda x: jnp.asarray(4.0, dtype=x.dtype),
         normal_fn=surface.normal_at,
@@ -150,7 +156,7 @@ def test_differential_wos_skips_active_lanes_and_matches_derivative():
         params,
         jnp.zeros((1, 2), jnp.float32),
         jr.PRNGKey(4),
-        init_trust_region_size=1.0,
+        init_reach=1.0,
         n_samples=4096,
         steps_between_refill=16,
         max_active_states=512,
@@ -162,7 +168,7 @@ def test_differential_wos_skips_active_lanes_and_matches_derivative():
 def test_differential_wos_marks_nonfinite_update_invalid():
     surface, params = _unit_disk()
     integrator = DifferentialWoSIntegrator(
-        empty_sphere_fn=surface.empty_sphere,
+        empty_sphere=EmptySphereQuery.from_surface(surface),
         boundary_condition_fn=lambda x: jnp.asarray(0.0, dtype=x.dtype),
         source_term_fn=lambda x: jnp.asarray(0.0, dtype=x.dtype),
         normal_fn=surface.normal_at,
@@ -178,7 +184,7 @@ def test_differential_wos_marks_nonfinite_update_invalid():
         params,
         jnp.zeros((1, 2), jnp.float32),
         jr.PRNGKey(5),
-        init_trust_region_size=1.0,
+        init_reach=1.0,
         n_samples=8,
         steps_between_refill=16,
         max_active_states=8,
@@ -198,7 +204,7 @@ def test_wos_integrator_float32_positions_float64_vector_source_under_x64():
             return jnp.array([jnp.sum(x * x), 2.0 * x[0] + x[1] ** 2], dtype=x.dtype)
 
         integrator = WoSIntegrator(
-            empty_sphere_fn=surface.empty_sphere,
+            empty_sphere=EmptySphereQuery.from_surface(surface),
             boundary_condition_fn=boundary_fn,
             source_term_fn=lambda x: jnp.array([-4.0, -2.0], dtype=jnp.float64),
             dim=2,
@@ -209,7 +215,7 @@ def test_wos_integrator_float32_positions_float64_vector_source_under_x64():
             params,
             jnp.zeros((1, 2), jnp.float32),
             jr.PRNGKey(11),
-            init_trust_region_size=1.0,
+            init_reach=1.0,
             n_samples=2048,
             steps_between_refill=16,
             max_active_states=512,
@@ -236,7 +242,7 @@ def test_differential_accumulate_pads_tail_with_completed_walker():
         return wrapped
 
     integrator = DifferentialWoSIntegrator(
-        empty_sphere_fn=surface.empty_sphere,
+        empty_sphere=EmptySphereQuery.from_surface(surface),
         boundary_condition_fn=lambda x: jnp.asarray(0.0, dtype=x.dtype),
         source_term_fn=lambda x: jnp.asarray(0.0, dtype=x.dtype),
         normal_fn=surface.normal_at,
@@ -279,7 +285,7 @@ def test_differential_accumulate_pads_tail_with_completed_walker():
 def test_pre_warm_compaction_buckets_warms_refill_rounds():
     surface, params = _unit_disk()
     integrator = WoSIntegrator(
-        empty_sphere_fn=surface.empty_sphere,
+        empty_sphere=EmptySphereQuery.from_surface(surface),
         boundary_condition_fn=lambda x: jnp.asarray(1.0, dtype=x.dtype),
         source_term_fn=lambda x: jnp.asarray(0.0, dtype=x.dtype),
         dim=2,
@@ -288,7 +294,7 @@ def test_pre_warm_compaction_buckets_warms_refill_rounds():
     )
     points = jnp.zeros((2, 2), jnp.float32)
     kwargs = dict(
-        init_trust_region_size=1.0,
+        init_reach=1.0,
         n_samples=32,
         steps_between_refill=8,
         max_active_states=8,
@@ -326,14 +332,14 @@ _GRADIENT_POINTS = np.array([[0.3, -0.2], [-0.1, 0.4]], np.float32)
 
 def _gradient_solve(integrator, params, key, n_samples):
     return integrator.integrate_batch(
-        params, jnp.asarray(_GRADIENT_POINTS), key, init_trust_region_size=1.0,
+        params, jnp.asarray(_GRADIENT_POINTS), key, init_reach=1.0,
         n_samples=n_samples, steps_between_refill=16, max_active_states=4096, jit_buck_size=2)
 
 
 def test_wos_gradient_matches_analytic_gradient_on_unit_disk():
     surface, params = _unit_disk()
     integrator = WoSGradientIntegrator(
-        surface.empty_sphere, _quadratic, lambda x: jnp.asarray(-4.0, x.dtype), 2,
+        EmptySphereQuery.from_surface(surface), _quadratic, lambda x: jnp.asarray(-4.0, x.dtype), 2,
         max_steps=256, eps=1e-3, control_fn=_quadratic)
     out = _gradient_solve(integrator, params, jr.PRNGKey(20), 8192)
     assert out.w.shape == (2, 1, 2)
@@ -349,7 +355,7 @@ def test_wos_gradient_step_block_skips_first_ball_after_step_zero():
             jax.debug.callback(lambda: first_steps.append(1))
             return super()._first_step_plan(params, state, ball)
 
-    integrator = Counting(surface.empty_sphere, _quadratic, lambda x: jnp.asarray(-4.0, x.dtype), 2,
+    integrator = Counting(EmptySphereQuery.from_surface(surface), _quadratic, lambda x: jnp.asarray(-4.0, x.dtype), 2,
                           max_steps=256, eps=1e-3)
     buf = 8
     positions = jnp.broadcast_to(jnp.asarray(_GRADIENT_POINTS[:1]), (buf, 2))
@@ -380,7 +386,7 @@ def test_wos_gradient_float32_geometry_float64_source_under_x64():
     with jax.enable_x64(True):
         surface, params = _unit_disk()
         integrator = WoSGradientIntegrator(
-            surface.empty_sphere, _quadratic, lambda x: jnp.asarray(-4.0, jnp.float64), 2,
+            EmptySphereQuery.from_surface(surface), _quadratic, lambda x: jnp.asarray(-4.0, jnp.float64), 2,
             max_steps=256, eps=1e-3, control_fn=_quadratic)
         out = _gradient_solve(integrator, params, jr.PRNGKey(22), 4096)
         assert out.w.dtype == jnp.float32
@@ -392,7 +398,7 @@ def test_wos_gradient_mirrored_pair_with_parameterized_control_and_source_draws(
     params = {**params, "shift": jnp.float32(0.5)}
 
     integrator = WoSGradientIntegrator(
-        surface.empty_sphere, _quadratic, lambda x: jnp.asarray(-4.0, x.dtype), 2,
+        EmptySphereQuery.from_surface(surface), _quadratic, lambda x: jnp.asarray(-4.0, x.dtype), 2,
         max_steps=256, eps=1e-3, source_samples=2,
         control_fn=lambda p, x: _quadratic(x) + p["shift"], control_takes_params=True,
         paired=True, gradient_source_samples=4)
@@ -401,9 +407,9 @@ def test_wos_gradient_mirrored_pair_with_parameterized_control_and_source_draws(
     np.testing.assert_allclose(paired.w[:, 0], _quadratic_gradient(_GRADIENT_POINTS), atol=0.15)
 
     with pytest.raises(ValueError, match="gradient_source_samples"):
-        WoSGradientIntegrator(surface.empty_sphere, _quadratic, _quadratic, 2, gradient_source_samples=0)
+        WoSGradientIntegrator(EmptySphereQuery.from_surface(surface), _quadratic, _quadratic, 2, gradient_source_samples=0)
     bad_control = WoSGradientIntegrator(
-        surface.empty_sphere, _quadratic, lambda x: jnp.asarray(-4.0, x.dtype), 2,
+        EmptySphereQuery.from_surface(surface), _quadratic, lambda x: jnp.asarray(-4.0, x.dtype), 2,
         control_fn=lambda x: jnp.zeros(3, x.dtype))
     with pytest.raises(ValueError, match="broadcast"):
         _gradient_solve(bad_control, params, key, 4)
@@ -432,9 +438,9 @@ def _annulus_solvers(source):
     neumann = {"center": jnp.zeros(2, jnp.float32), "radius": jnp.float32(_B)}
     zero = lambda x: jnp.zeros((), x.dtype)
     common = dict(neumann_surface=outer, eps=1e-3, max_steps=4000)
-    value = WoStIntegrator(inner.empty_sphere, zero, source, 2, **common)
+    value = WoStIntegrator(EmptySphereQuery.from_surface(inner), zero, source, 2, **common)
     gradient = WoStGradientIntegrator(
-        inner.empty_sphere, zero, source, 2, **common,
+        EmptySphereQuery.from_surface(inner), zero, source, 2, **common,
         control_fn=lambda x: _annulus_truth(jnp.linalg.norm(x)))
     return value, gradient, params, neumann
 
@@ -474,7 +480,7 @@ def test_wost_float32_geometry_float64_source_under_x64():
 def _differential(**overrides):
     surface, params = _unit_disk()
     options = dict(
-        empty_sphere_fn=surface.empty_sphere,
+        empty_sphere=EmptySphereQuery.from_surface(surface),
         boundary_condition_fn=lambda x: jnp.asarray(0.0, dtype=x.dtype),
         source_term_fn=lambda x: jnp.asarray(1.0, dtype=x.dtype),
         normal_fn=surface.normal_at,
@@ -491,12 +497,12 @@ def _differential(**overrides):
 
 
 def test_differential_zero_radius_phase_one_step_stays_finite():
-    def undecided(p, x, tr):
-        return jnp.asarray(-0.5, x.dtype), jnp.asarray(0.0, x.dtype), tr
+    def undecided(p, x, reach):
+        return jnp.asarray(-0.5, x.dtype), jnp.asarray(0.0, x.dtype), False
 
     with jax.enable_x64(True):
         integrator, _, params = _differential(
-            empty_sphere_fn=undecided, source_term_fn=lambda x: jnp.asarray(1.0, jnp.float64))
+            empty_sphere=EmptySphereQuery(undecided, fixed_reach), source_term_fn=lambda x: jnp.asarray(1.0, jnp.float64))
         # Unguarded Green weight: r/R is NaN at r = R = 0.
         integrator.weighted_greens_fn = lambda r, R: r / R
         state = integrator._get_initial_state(
@@ -571,7 +577,7 @@ class _UniformSum(MCIntegrator[_CountState]):
 
     length = 3
 
-    def _get_initial_state(self, positions, keys, init_tr, buffer_size):
+    def _get_initial_state(self, positions, keys, init_reach, buffer_size):
         return _CountState(positions, jnp.zeros(buffer_size, jnp.int32),
                            jnp.zeros(buffer_size, positions.dtype), keys,
                            jnp.zeros(buffer_size, bool), jnp.zeros(buffer_size, jnp.int32))
@@ -596,7 +602,7 @@ def test_mc_integrator_direct_subclass_refills_without_pde_callbacks(make_key):
     n_samples = 256
     # Few lanes and a step block that does not divide the sample length, so
     # refills land mid-block and the generic refill path is exercised.
-    options = dict(init_trust_region_size=1.0, n_samples=n_samples, steps_between_refill=2,
+    options = dict(init_reach=1.0, n_samples=n_samples, steps_between_refill=2,
                    max_active_states=32, jit_buck_size=2, n_compactions=2, refill_rounds=3)
     details = integrator.integrate_batch(None, points, make_key(50), return_details=True, **options)
     np.testing.assert_array_equal(details.successful_samples, n_samples)
@@ -629,7 +635,7 @@ def test_wos_gradient_masked_step_evaluates_source_once_per_lane():
         jax.debug.callback(lambda v: calls.append(np.asarray(v).reshape(-1, 2).shape[0]), x)
         return jnp.asarray(-4.0, x.dtype)
 
-    integrator = WoSGradientIntegrator(surface.empty_sphere, _quadratic, source, 2,
+    integrator = WoSGradientIntegrator(EmptySphereQuery.from_surface(surface), _quadratic, source, 2,
                                        max_steps=256, eps=1e-3)
     buf = 8
     positions = jnp.broadcast_to(jnp.asarray(_GRADIENT_POINTS[:1]), (buf, 2))
@@ -648,7 +654,7 @@ def test_wos_gradient_masked_step_evaluates_source_once_per_lane():
     # Same states as evaluating each branch with its own source call.
     def unfused(p, s):
         problem = integrator._problem_params(p)
-        query = integrator.empty_sphere(problem, s.position, s.trust_region_size)
+        query = integrator.empty_sphere(problem, s.position, s.reach)
         ball = integrator._first_ball_geometry(p, s, query)
         first = integrator._run_plan(problem, s, *integrator._first_step_plan(p, s, ball))
         walked = integrator._run_plan(problem, s, *integrator._continuation_plan(p, s, query))
@@ -664,11 +670,11 @@ def test_wos_gradient_step_block_leaves_masked_path_after_stall_recovers():
     surface, params = _unit_disk()
     first_steps = []
 
-    def stalling(p, x, tr):
-        # An undecided query at the initial trust region; decided afterwards.
-        residual, radius, next_tr = surface.empty_sphere(p, x, tr)
-        stall = tr >= 1.0
-        return residual, jnp.where(stall, 0.0, radius), jnp.where(stall, 0.5, next_tr)
+    def stalling(p, x, reach):
+        # An undecided query at the initial reach; decided afterwards.
+        residual, radius, _ = surface.empty_sphere(p, x, reach)
+        stall = reach >= 1.0
+        return residual, jnp.where(stall, 0.0, radius), ~stall
 
     class Counting(WoSGradientIntegrator):
         def _first_step_plan(self, params, state, ball):
@@ -676,13 +682,13 @@ def test_wos_gradient_step_block_leaves_masked_path_after_stall_recovers():
                 lambda x: first_steps.append(np.asarray(x).reshape(-1, 2).shape[0]), state.position)
             return super()._first_step_plan(params, state, ball)
 
-    integrator = Counting(stalling, _quadratic, lambda x: jnp.asarray(-4.0, x.dtype), 2,
+    integrator = Counting(EmptySphereQuery(stalling, _halve_unless_clear), _quadratic, lambda x: jnp.asarray(-4.0, x.dtype), 2,
                           max_steps=256, eps=1e-3)
     buf = 8
     positions = jnp.broadcast_to(jnp.asarray(_GRADIENT_POINTS[:1]), (buf, 2))
     states = integrator._get_initial_state(positions, jr.split(jr.PRNGKey(61), buf), 1.0, buf)
     # Only lane 0 stalls on step 0 and recovers on step 1.
-    states = states._replace(trust_region_size=states.trust_region_size.at[1:].set(0.9))
+    states = states._replace(reach=states.reach.at[1:].set(0.9))
 
     first_steps.clear()
     fast = jax.jit(lambda s: integrator._step_block(params, s, 8, False))(states)
@@ -698,8 +704,8 @@ def test_wos_gradient_step_block_leaves_masked_path_after_stall_recovers():
         np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-6, atol=1e-6)
 
 
-def _small_ball(p, x, tr):
-    return jnp.asarray(-0.5, x.dtype), jnp.asarray(0.01, x.dtype), tr
+_small_ball = EmptySphereQuery(
+    lambda p, x, reach: (jnp.asarray(-0.5, x.dtype), jnp.asarray(0.01, x.dtype), False), fixed_reach)
 
 
 _HUGE_SOURCE = 1e39  # overflows float32; source * R^2/(2 dim) = 2.5e34 does not
@@ -764,7 +770,8 @@ def test_wost_gradient_first_ball_rejects_infinite_clearance_and_uses_neumann_re
     position = jnp.array([[0.6, 0.0]], jnp.float32)
     keys = jr.split(jr.PRNGKey(64), 1)
 
-    infinite = lambda p, x, tr: (jnp.asarray(-0.5, x.dtype), jnp.asarray(jnp.inf, x.dtype), tr)
+    infinite = EmptySphereQuery(
+        lambda p, x, reach: (jnp.asarray(-0.5, x.dtype), jnp.asarray(jnp.inf, x.dtype), True), fixed_reach)
     integrator = WoStGradientIntegrator(infinite, zero, one, 2, max_steps=8,
                                         neumann_surface=sdfImplicit(fn=sphere_sdf, dim=2))
     out = _steps(integrator, WoStParameters(params, neumann),
@@ -772,35 +779,37 @@ def test_wost_gradient_first_ball_rejects_infinite_clearance_and_uses_neumann_re
     assert int(out.status[0]) == WT.INVALID
 
     class StalledEnclosure(sdfImplicit):
-        def empty_sphere(self, p, x, tr):
-            value, _, _ = super().empty_sphere(p, x, tr)
-            return value, jnp.zeros_like(value), 0.125 * tr
+        step_policy = staticmethod(lambda reach, distance, clear: 0.125 * reach)
+
+        def empty_sphere(self, p, x, reach):
+            value, _, _ = super().empty_sphere(p, x, reach)
+            return value, jnp.zeros_like(value), False
 
     inner = sdfImplicit(fn=sphere_sdf, dim=2)
-    integrator = WoStGradientIntegrator(inner.empty_sphere, zero, one, 2, max_steps=8,
+    integrator = WoStGradientIntegrator(EmptySphereQuery.from_surface(inner), zero, one, 2, max_steps=8,
                                         neumann_surface=StalledEnclosure(fn=sphere_sdf, dim=2))
     states = integrator._get_initial_state(position, keys, 1.0, 1)
     out = _steps(integrator, WoStParameters(params, neumann), states)
     # The Dirichlet ball (0.3) is decided, so the stalled Neumann enclosure
-    # limits the first ball and proposes the retry region.
+    # limits the first ball and proposes the retry reach.
     assert int(out.status[0]) == WT.ACTIVE
     assert int(out.nSteps[0]) == 1
-    np.testing.assert_allclose(out.trust_region_size, [0.125])
+    np.testing.assert_allclose(out.reach, [0.125])
     np.testing.assert_array_equal(out.grad_weight, 0.0)
     np.testing.assert_array_equal(out.position, position)
 
 
 class _TypedKeySum(_UniformSum):
-    def _get_initial_state(self, positions, keys, init_tr, buffer_size):
+    def _get_initial_state(self, positions, keys, init_reach, buffer_size):
         if not jax.dtypes.issubdtype(keys.dtype, jax.dtypes.prng_key):
             raise TypeError("typed PRNG keys required")
-        return super()._get_initial_state(positions, keys, init_tr, buffer_size)
+        return super()._get_initial_state(positions, keys, init_reach, buffer_size)
 
 
 def test_mc_integrator_passes_typed_keys_and_rejects_rbg():
     integrator = _TypedKeySum(2, max_steps=10)
     points = jnp.array([[0.0, 0.0], [1.0, 0.0]], jnp.float32)
-    options = dict(init_trust_region_size=1.0, n_samples=8, steps_between_refill=2,
+    options = dict(init_reach=1.0, n_samples=8, steps_between_refill=2,
                    max_active_states=4, jit_buck_size=2)
     integrator.pre_warm_compaction_buckets(None, points, jr.key(70), **options)
     details = integrator.integrate_batch(None, points, jr.key(70), return_details=True, **options)
@@ -841,9 +850,9 @@ def test_run_chunked_and_average_draws_validate_sizes():
 
 def test_process_kernel_reused_across_sample_counts_in_one_bucket():
     surface, params = _unit_disk()
-    integrator = WoSIntegrator(surface.empty_sphere, lambda x: jnp.asarray(1.0, x.dtype),
+    integrator = WoSIntegrator(EmptySphereQuery.from_surface(surface), lambda x: jnp.asarray(1.0, x.dtype),
                                lambda x: jnp.asarray(0.0, x.dtype), 2, max_steps=128, eps=1e-3)
-    options = dict(init_trust_region_size=1.0, n_samples=16, steps_between_refill=8,
+    options = dict(init_reach=1.0, n_samples=16, steps_between_refill=8,
                    max_active_states=8, jit_buck_size=4)
     points = jnp.array([[0.0, 0.0], [0.2, 0.1], [-0.3, 0.2], [0.1, -0.4]], jnp.float32)
     integrator.pre_warm_compaction_buckets(params, points[:3], jr.PRNGKey(71), **options)
@@ -874,7 +883,7 @@ def test_wost_independent_source_ray_distance_out_of_bounds_is_invalid(bad_dista
 
     _, _, params, neumann = _annulus_solvers(lambda x: jnp.ones((), x.dtype))
     inner = sdfImplicit(fn=sphere_sdf, dim=2)
-    integrator = WoStIntegrator(inner.empty_sphere, lambda x: jnp.zeros((), x.dtype),
+    integrator = WoStIntegrator(EmptySphereQuery.from_surface(inner), lambda x: jnp.zeros((), x.dtype),
                                 lambda x: jnp.ones((), x.dtype), 2, max_steps=8, source_samples=3,
                                 neumann_surface=BadSourceRays(fn=sphere_sdf, dim=2))
     buf = 4
@@ -890,10 +899,10 @@ def test_paired_gradient_uses_both_legs_and_reports_invalid_starts():
     params = {"center": jnp.zeros(3), "radius": 1.}
     # At the center both legs hit the unit sphere after one step. A constant
     # vector boundary cancels exactly only if the two directions are mirrored.
-    gradient = WoSGradientIntegrator(sphere.empty_sphere, jnp.ones_like, jnp.zeros_like, 3,
+    gradient = WoSGradientIntegrator(EmptySphereQuery.from_surface(sphere), jnp.ones_like, jnp.zeros_like, 3,
                                      paired=True, max_steps=8)
     points = jnp.array([[0., 0., 0.], [1., 0., 0.]], jnp.float32)
-    options = dict(init_trust_region_size=1., n_samples=8, max_active_states=4,
+    options = dict(init_reach=1., n_samples=8, max_active_states=4,
                    steps_between_refill=4, jit_buck_size=4, n_compactions=0)
     with jax.enable_x64(True):
         raw = gradient.integrate_batch(params, points, jr.PRNGKey(74), return_details=True, refill_rounds=2, **options)
@@ -910,16 +919,16 @@ def test_paired_launch_samples_source_once_after_stalled_first_ball():
     surface, params = _unit_disk()
     draws = []
 
-    def clearance(p, x, tr):
-        residual, radius, next_tr = surface.empty_sphere(p, x, tr)
-        stall = (tr >= 1.) & (x[0] > 0)
-        return residual, jnp.where(stall, 0., radius), jnp.where(stall, .5, next_tr)
+    def clearance(p, x, reach):
+        residual, radius, _ = surface.empty_sphere(p, x, reach)
+        stall = (reach >= 1.) & (x[0] > 0)
+        return residual, jnp.where(stall, 0., radius), ~stall
 
     def source(x):
         jax.debug.callback(lambda v: draws.append(np.asarray(v)), x)
         return x
 
-    gradient = WoSGradientIntegrator(clearance, jnp.zeros_like, source, 2, paired=True,
+    gradient = WoSGradientIntegrator(EmptySphereQuery(clearance, _halve_unless_clear), jnp.zeros_like, source, 2, paired=True,
                                      gradient_source_samples=3)
     points = jnp.asarray(_GRADIENT_POINTS)
     states = gradient._launch_batch(params, points, jnp.arange(2), jr.key(21), 1.)
@@ -940,7 +949,7 @@ def test_paired_star_refills_and_compacts_with_independent_leg_terminations():
                                     neumann_surface=gradient.neumann_surface, paired=True, max_steps=20,
                                     truncate=True)
     points = jnp.asarray(_ANNULUS_POINTS)
-    options = dict(init_trust_region_size=1., n_samples=16, neumann_params=neumann,
+    options = dict(init_reach=1., n_samples=16, neumann_params=neumann,
                    steps_between_refill=3, jit_buck_size=2, return_details=True)
     key = jr.key(75)
     def solve(**scheduler):
@@ -965,25 +974,29 @@ def test_re_review_edge_cases_multidraw_python_scalar_simultaneous_stall_and_int
     assert float(average_draws(jr.PRNGKey(80), lambda k: jnp.int32(2), count=3)) == pytest.approx(2.0)
     assert float(average_draws(jr.PRNGKey(81), lambda k: jnp.asarray(True), count=3)) == pytest.approx(1.0)
 
-    # 2. Simultaneous first-ball stall (both clearances 0) takes the smaller retry TR.
+    # 2. Simultaneous first-ball stall (both clearances 0) takes the smaller retry reach.
     class SlowDirichlet:
+        step_policy = staticmethod(lambda reach, distance, clear: 0.9 * reach)
+
         @staticmethod
-        def empty_sphere(p, x, tr):
-            cleared = tr <= 0.2
+        def empty_sphere(p, x, reach):
+            cleared = reach <= 0.2
             return (jnp.asarray(-0.5, x.dtype),
                     jnp.where(cleared, jnp.asarray(0.15, x.dtype), jnp.asarray(0.0, x.dtype)),
-                    0.9 * tr)
+                    cleared)
 
     class FastNeumann(sdfImplicit):
-        def empty_sphere(self, p, x, tr):
-            cleared = tr <= 0.2
+        step_policy = staticmethod(lambda reach, distance, clear: 0.1 * reach)
+
+        def empty_sphere(self, p, x, reach):
+            cleared = reach <= 0.2
             return (jnp.asarray(-0.5, x.dtype),
                     jnp.where(cleared, jnp.asarray(0.15, x.dtype), jnp.asarray(0.0, x.dtype)),
-                    0.1 * tr)
+                    cleared)
 
     _, _, params, neumann = _annulus_solvers(lambda x: jnp.zeros((), x.dtype))
     grad = WoStGradientIntegrator(
-        SlowDirichlet.empty_sphere, lambda x: jnp.zeros((), x.dtype),
+        EmptySphereQuery.from_surface(SlowDirichlet), lambda x: jnp.zeros((), x.dtype),
         lambda x: jnp.zeros((), x.dtype), 2, max_steps=6, eps=1e-3,
         neumann_surface=FastNeumann(fn=sphere_sdf, dim=2))
     pos = jnp.array([[0.6, 0.0]], jnp.float32)
@@ -995,8 +1008,7 @@ def test_re_review_edge_cases_multidraw_python_scalar_simultaneous_stall_and_int
     # 3. Under x64: Python scalar source (1e39) and multi-draw mean near float32 max (8e42 * 0.01^2 / 4 = 2e38)
     #    must not overflow before dividing by count.
     with jax.enable_x64(True):
-        small_ball = lambda p, x, tr: (jnp.asarray(-0.5, x.dtype), jnp.asarray(0.01, x.dtype), tr)
-        wos_py = WoSIntegrator(small_ball, lambda x: jnp.zeros((), x.dtype), lambda x: 1e39, 2,
+        wos_py = WoSIntegrator(_small_ball, lambda x: jnp.zeros((), x.dtype), lambda x: 1e39, 2,
                                max_steps=4, eps=1e-3)
         st = wos_py._get_initial_state(jnp.array([[0.0, 0.0]], jnp.float32), jr.split(jr.PRNGKey(83), 1), 1.0, 1)
         out_py = _steps(wos_py, None, st)
@@ -1005,7 +1017,7 @@ def test_re_review_edge_cases_multidraw_python_scalar_simultaneous_stall_and_int
 
         _, _, params, neumann = _annulus_solvers(lambda x: jnp.float64(8e42))
         wost_multi = WoStIntegrator(
-            small_ball, lambda x: jnp.zeros((), x.dtype), lambda x: jnp.float64(8e42), 2,
+            _small_ball, lambda x: jnp.zeros((), x.dtype), lambda x: jnp.float64(8e42), 2,
             max_steps=4, eps=1e-3, source_samples=3,
             neumann_surface=sdfImplicit(fn=sphere_sdf, dim=2))
         st_w = wost_multi._get_initial_state(pos, jr.split(jr.PRNGKey(84), 1), 1.0, 1)

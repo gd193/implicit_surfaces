@@ -12,11 +12,12 @@ is no new boundary hierarchy or domain object.
 from sphereWalker import WoStIntegrator
 from surfaces.implicit.lipschitz import sdfImplicit
 from surfaces.implicit.primitives import bbox_sdf, sphere_sdf
+from surfaces.queries import EmptySphereQuery
 
 inner = sdfImplicit(fn=sphere_sdf, dim=3)
 outer = sdfImplicit(fn=bbox_sdf, dim=3)
 solver = WoStIntegrator(
-    empty_sphere_fn=inner.empty_sphere,
+    empty_sphere=EmptySphereQuery.from_surface(inner),
     boundary_condition_fn=g,          # g(x), scalar or fixed-size vector
     source_term_fn=f,                 # f(x), scalar; -Δu = f
     dim=3,
@@ -26,7 +27,7 @@ solver = WoStIntegrator(
 )
 result = solver.integrate_batch(
     inner_params, points, key,
-    init_trust_region_size=1., n_samples=4096,
+    init_reach=.5, n_samples=4096,
     neumann_params=outer_params,
 )
 ```
@@ -48,7 +49,7 @@ Dirichlet object should be contained in the enclosure. Global containment and
 Dirichlet-side membership are caller preconditions, not automatically proved.
 
 Neumann geometry parameters are dynamic, supplied at each solve. The original
-`params` still reaches `empty_sphere_fn` and, with `source_takes_params=True`,
+`params` still reaches the empty-sphere query and, with `source_takes_params=True`,
 `source_term_fn(params, x)` unchanged. Internally `WoStParameters` combines the
 two parameter groups. Warmup accepts the same `neumann_params` keyword.
 
@@ -56,7 +57,7 @@ two parameter groups. Warmup accepts the same `neumann_params` keyword.
 Dirichlet clearance and the returned star radius must be finite. There is no
 minimum-radius clamp that silently overrides geometric bounds. A zero
 clearance (an undecided bounded query) keeps the walker in place with the
-next trust region, as in WoS; such retries count toward `max_steps`.
+next reach, as in WoS; such retries count toward `max_steps`.
 
 ## Optional surface protocol
 
@@ -209,12 +210,12 @@ and accepts the same arguments plus optional `control_fn(x)`. It returns
 `WoSGradientIntegrator` are `FirstBallGradientMixin` (`sphereWalker/gradient.py`)
 over their value integrator: one first-ball estimator (Sawhney & Crane 2020,
 Eq. 14) followed by the integrator's ordinary continuation step. The mixin asks
-the host integrator for the first-ball radius, its validity and the retry trust
-region through `_first_ball_clearance`; WoSt validates both Dirichlet and
+the host integrator for the first-ball radius, its validity and the retry
+reach through `_first_ball_clearance`; WoSt validates both Dirichlet and
 Neumann empty-sphere distances before capping the radius by them (and
 `max_radius`), not by silhouette distance.
 Initial points on either boundary, and nonfinite clearances, are invalid for
-this estimator. An undecided zero-radius query updates the trust region (the
+this estimator. An undecided zero-radius query updates the reach (the
 Neumann proposal when the Neumann enclosure limits the ball) and counts toward
 `max_steps`, but does not consume the first-ball estimate or subtract its
 control value. For WoS with single source draws, a masked first-ball step

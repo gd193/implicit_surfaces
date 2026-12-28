@@ -19,7 +19,7 @@ class RayMarchState(NamedTuple):
     t: jnp.ndarray
     ray_origin: jnp.ndarray
     ray_direction: jnp.ndarray
-    trust_region_size: jnp.ndarray
+    reach: jnp.ndarray
     done_flag: jnp.ndarray
     hit_flag: jnp.ndarray
     t_max: jnp.ndarray
@@ -51,7 +51,7 @@ class MultiHitRayState(NamedTuple):
     last_t: jnp.ndarray
     ray_origin: jnp.ndarray
     ray_direction: jnp.ndarray
-    trust_region_size: jnp.ndarray
+    reach: jnp.ndarray
     done_flag: jnp.ndarray
     status: jnp.ndarray
 

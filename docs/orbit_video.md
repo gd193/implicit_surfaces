@@ -78,7 +78,7 @@ not repeat its first frame.
 - Shading: `--shading normals|diffuse|metal|glass`, `--albedo R G B`, `--fuzz`,
   `--ior`, `--max-depth`, `--ray-offset`. Normals are direct display RGB;
   material radiance is averaged in linear space then square-root encoded.
-- Marching: `--max-steps`, `--max-distance`, `--epsilon`, `--trust-region`,
+- Marching: `--max-steps`, `--max-distance`, `--epsilon`, `--init-reach`,
   `--n-compactions`, `--termination value|geometric`. Value epsilon is in field
   units; geometric epsilon uses the local gradient distance estimate.
 - Scene bounds: default `[-2,2]^3`; override with
@@ -107,20 +107,19 @@ of a twisted implicit field, not a globally exact signed-distance function.
 python scripts/train_twisted_torus.py --device gpu --twist 10 --steps 64000 \
   --out assets/models/twisted_torus_twist10_softplus_64k.npz
 
-WARP_CACHE_PATH=/tmp/warp-cache XLA_PYTHON_CLIENT_PREALLOCATE=false \
+XLA_PYTHON_CLIENT_PREALLOCATE=false \
 python scripts/render_orbit.py --device gpu \
   --surface examples.geometry:twisted_torus \
   --surface-kwargs '{"checkpoint":"assets/models/twisted_torus_twist10_softplus_64k.npz","interval_representation":"endpoints"}' \
   --width 128 --height 128 --frames 36 --fps 12 --samples 2 \
   --radius 2.5 --height-offset 0.6 --bounds -1 -1 -1 1 1 1 \
-  --epsilon 0.0003 --termination geometric --max-steps 256 --trust-region 0.25 \
+  --epsilon 0.0003 --termination geometric --max-steps 256 --init-reach 0.125 \
   --out outputs/renders/twisted_torus_twist10_orbit.gif
 ```
 
-The loader uses degree-2 Warp-fused Taylor bounds. It absorbs the activation
+The loader uses degree-2 Taylor bounds. It absorbs the activation
 scale into the affine weights, preserving the function while avoiding scalar
-interval broadcasts between layers. For the JAX bounds backend, pass
-`"use_warp":false` in the factory arguments.
+interval broadcasts between layers.
 
 On the tested RTX 5060 / JAX and jaxlib 0.11.0 installation, XLA incorrectly
 rewrites `beta * (x @ W + b)` into a cuBLASLt call with `alpha=beta` and an

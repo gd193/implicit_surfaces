@@ -16,7 +16,7 @@ from surfaces.implicit.primitives import bbox_sdf, sphere_sdf, star2d_sdf
 def scene_poisson_square(args):
     box_params = {"min_corner": -jnp.ones(2), "max_corner": jnp.ones(2)}
     square, params = check_surface(factory_value(args, "surface", lambda: (sdfImplicit(fn=bbox_sdf, dim=2), box_params)),
-                                   2, "signed_value", "empty_sphere")
+                                   2, "signed_value", "empty_sphere", "step_policy")
     g = lambda x: jnp.asarray(0., x.dtype)
     f = lambda x: jnp.asarray(1., x.dtype)
 
@@ -56,7 +56,7 @@ def scene_mixed_star(args):
 
     star_params = {"center": jnp.zeros(2), "radius": jnp.asarray(0.95), "m": jnp.asarray(2.6)}
     star, params = check_surface(factory_value(args, "surface", lambda: (sdfImplicit(fn=star2d_sdf, dim=2), star_params)),
-                                 2, "signed_value", "empty_sphere")
+                                 2, "signed_value", "empty_sphere", "step_policy")
     lo, hi, cells = (-1., -1.), (1., 1.), 256
     c = (np.arange(cells) + .5) / cells * 2. - 1.
     CX, CY = np.meshgrid(c, c, indexing="ij")
@@ -92,7 +92,7 @@ def scene_two_wires(args):
     a1, a2 = np.array([-2., 0.]), np.array([2., 0.])
     j = I / (np.pi * rw ** 2)
     domain, params = check_surface(factory_value(args, "surface", lambda: geometry.sphere(2, R)),
-                                   2, "signed_value", "empty_sphere")
+                                   2, "signed_value", "empty_sphere", "step_policy")
     g = lambda x: jnp.asarray(0., x.dtype)
 
     def source(x):

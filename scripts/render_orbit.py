@@ -44,7 +44,7 @@ class OrbitConfig:
     max_steps: int = 256
     max_distance: float = 20.
     epsilon: float = 1e-4
-    trust_region: float = 0.5
+    init_reach: float = 0.25
     n_compactions: int = 4
     bounds: Any = ((-2., -2., -2.), (2., 2., 2.))
     termination: str = 'value'
@@ -61,7 +61,7 @@ class OrbitConfig:
             value = getattr(self, name)
             if not isinstance(value, int) or value < 1:
                 raise ValueError(f'{name} must be a positive integer')
-        for name in ('fps', 'radius', 'max_distance', 'epsilon', 'trust_region', 'ior', 'ray_offset'):
+        for name in ('fps', 'radius', 'max_distance', 'epsilon', 'init_reach', 'ior', 'ray_offset'):
             value = getattr(self, name)
             if not math.isfinite(value) or value <= 0:
                 raise ValueError(f'{name} must be finite and positive')
@@ -146,7 +146,7 @@ def render_orbit(surface: Any, params: Any, output: str | Path,
                 accumulated = np.zeros((config.height, config.width, 3), dtype=np.float32)
                 for sample in range(config.samples):
                     key = jax.random.fold_in(jax.random.PRNGKey(config.seed), frame*config.samples + sample)
-                    result = renderer.render(render_params, key, config.trust_region)
+                    result = renderer.render(render_params, key, config.init_reach)
                     accumulated += np.asarray(result[0] if normals else result)
                     del result
                 image = accumulated / config.samples
@@ -174,7 +174,7 @@ def main() -> None:
     for name in ('width', 'height', 'frames', 'samples', 'max_active_states', 'seed', 'max_steps', 'n_compactions', 'max_depth'):
         parser.add_argument('--'+name.replace('_', '-'), type=int, default=getattr(OrbitConfig(), name))
     for name in ('fps', 'radius', 'height_offset', 'start_angle', 'sweep', 'fov', 'max_distance',
-                 'epsilon', 'trust_region', 'fuzz', 'ior', 'ray_offset'):
+                 'epsilon', 'init_reach', 'fuzz', 'ior', 'ray_offset'):
         parser.add_argument('--'+name.replace('_', '-'), type=float, default=getattr(OrbitConfig(), name))
     for name in ('target', 'background', 'albedo'):
         parser.add_argument('--'+name, type=float, nargs=3, default=getattr(OrbitConfig(), name))

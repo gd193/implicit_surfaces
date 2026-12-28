@@ -148,18 +148,16 @@ def _build_3d_classifier(surf):
 
 
 def _build_1d_classifier(surf):
-    """1D autobound: ray_step(±d, tr=2s) twice; classified iff min(t_pf, t_nf) >= s.
+    """1D autobound: ray_step(±d, reach=s) twice; classified iff min(t_pf, t_nf) >= s.
 
-    Mirrors NIQ benchmark_quality._build_abroots_classifiers. The trust region is
-    the AABB of edge length 2s containing the segment; the polynomial enclosure
-    over that AABB is what decides the segment.
+    Mirrors NIQ benchmark_quality._build_abroots_classifiers. The
+    enclosure along each half segment decides it.
     """
     @jax.jit
     @jax.vmap
     def fn(c, d, s):
-        tr = 2.0 * s
-        fn_val_pf, t_pf, _ = surf.ray_step(None, c, +d, tr)
-        _,         t_nf, _ = surf.ray_step(None, c, -d, tr)
+        fn_val_pf, t_pf, _ = surf.ray_step(None, c, +d, s)
+        _,         t_nf, _ = surf.ray_step(None, c, -d, s)
         safe = jnp.minimum(t_pf, t_nf)
         classified = safe >= s
         return jnp.where(classified,

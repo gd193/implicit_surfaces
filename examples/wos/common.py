@@ -19,6 +19,7 @@ from examples.vtk_scene import Scene
 import numpy as np
 
 from sphereWalker import WoSIntegrator, WoStIntegrator
+from surfaces.queries import EmptySphereQuery
 
 OUT = ROOT / "outputs" / "renders" / "wos"
 
@@ -53,7 +54,7 @@ def solve(surface, g, points, *, source=None, params=None, n_walks=256, eps=1e-3
     if not len(pts):
         raise ValueError("no solve points inside the domain; check the grid extent and resolution")
     source_fn = source if source is not None else lambda x: jnp.asarray(0., x.dtype)
-    inputs = (surface.empty_sphere, g, source_fn, points.shape[1])
+    inputs = (EmptySphereQuery.from_surface(surface), g, source_fn, points.shape[1])
     batch_options = {}
     if neumann is None:
         solver = WoSIntegrator(*inputs, eps=eps, max_steps=max_steps)
@@ -61,7 +62,7 @@ def solve(surface, g, points, *, source=None, params=None, n_walks=256, eps=1e-3
         outer, outer_params = neumann
         solver = WoStIntegrator(*inputs, neumann_surface=outer, eps=eps, max_steps=max_steps)
         batch_options["neumann_params"] = outer_params
-    options = dict(init_trust_region_size=1., n_samples=n_walks, steps_between_refill=16,
+    options = dict(init_reach=.5, n_samples=n_walks, steps_between_refill=16,
                    max_active_states=min(pts.shape[0] * n_walks, 1 << 20), jit_buck_size=1024)
     start = time.perf_counter()
     w = solver.integrate_batch(params, pts, jax.random.PRNGKey(seed), **options, **batch_options).w

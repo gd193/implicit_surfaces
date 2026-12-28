@@ -26,7 +26,7 @@ Each run samples a 384 × 384 grid with 4,096 walks per interior cell and 65 rad
 
 ## Rendering
 
-Run these commands from the repository root. The neural material scene loads the bundled Softplus checkpoint and uses the degree-2 Warp backend from `jnp_bounds`. A matte teal ground plane sits beneath the copper torus and reflects in its folds.
+Run these commands from the repository root. The neural material scene loads the bundled Softplus checkpoint and uses degree-2 Taylor bounds from `jnp_bounds`. A matte teal ground plane sits beneath the copper torus and reflects in its folds.
 
 ```sh
 python -m scripts.render_orbit --device gpu --width 384 --height 384 --frames 36 --fps 12 \
@@ -127,7 +127,7 @@ A surface factory is a Python callable returning `(surface, params)`. Pass an im
 (`module:function`) or a trusted local file (`path.py:function`), with JSON keyword arguments
 in the corresponding `--surface-kwargs`, `--obstacle-kwargs` or `--neumann-kwargs` option.
 The factory owns the field, level set, parameters and query implementation. The walkers
-consume `signed_value` and `empty_sphere`. A WoSt reflecting boundary additionally supplies
+consume `signed_value`, `empty_sphere` and `step_policy`. A WoSt reflecting boundary additionally supplies
 normals, inward directions, star radii and bounded ray intersections.
 
 For example, solve Poisson on a capsule using the existing primitive and SDF class:

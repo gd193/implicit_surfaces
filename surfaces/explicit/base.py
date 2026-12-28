@@ -13,13 +13,17 @@ implementation are free to override.
 from __future__ import annotations
 
 import abc
-from typing import Any, Optional, Tuple
+from typing import Any, Tuple
 
 import jax.numpy as jnp
+
+from surfaces.step_policy import fixed_reach
 
 
 class ExplicitSurface(abc.ABC):
     dim: int = 3
+    # Distances are exact, so a smaller reach would not tighten them.
+    step_policy = staticmethod(fixed_reach)
     # =====================================================================
     # Foundation primitives — every explicit rep must implement these.
     # All other query methods reduce to them by default.
@@ -63,36 +67,22 @@ class ExplicitSurface(abc.ABC):
         return dist * self._inside_sign(params, x)
 
     def empty_sphere(self, params: Any, x: jnp.ndarray,
-                     trust_region_size: jnp.ndarray,
-                     upper_lower_flag: Optional[jnp.ndarray] = None
-                     ) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-        """Closest-point distance is the largest provably-empty radius.
-        Clamp to half the trust region (matching the implicit convention
-        that `empty_sphere` consumes `tr/2` internally) and recommend the
-        same value as the next TR — explicit queries are exact, so the
-        radius is the actual frontier and need not shrink.
+                     reach: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+        """Closest-point distance, clamped to the reach.
+        Returns (residual, radius, clear).
         """
-        fn_val = self.signed_value(params, x)
-        radius = jnp.minimum(jnp.abs(fn_val), trust_region_size * 0.5)
-        next_tr = trust_region_size  # exact distance — no need to adapt
-        return fn_val, radius, next_tr
+        residual = self.signed_value(params, x)
+        distance = jnp.abs(residual)
+        return residual, jnp.minimum(distance, reach), distance > reach
 
     def ray_step(self, params: Any, ray_origin: jnp.ndarray,
-                 ray_direction: jnp.ndarray, trust_region_size: jnp.ndarray,
-                 upper_lower_flag: Optional[jnp.ndarray] = None
-                 ) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-        """First-hit intersection clipped to the trust region. When no
-        hit lies in `[0, tr]`, step the full TR and report
-        `in_tr_complement = True` (safe step taken, integrator may grow
-        TR next iter). When a hit is found, stop at the hit and report
-        `False`.
+                 ray_direction: jnp.ndarray, reach: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+        """First hit in `[0, reach]`, or the full reach when there is none.
+        Returns (residual, distance, clear).
         """
-        fn_val = self.signed_value(params, ray_origin)
-        t_hit, _face, hit = self.first_hit(params, ray_origin, ray_direction,
-                                            trust_region_size)
-        t_step = jnp.where(hit, t_hit, trust_region_size)
-        in_tr_complement = jnp.logical_not(hit)
-        return fn_val, t_step, in_tr_complement
+        residual = self.signed_value(params, ray_origin)
+        t_hit, _face, hit = self.first_hit(params, ray_origin, ray_direction, reach)
+        return residual, jnp.where(hit, t_hit, reach), jnp.logical_not(hit)
 
     def classify_box(self, params: Any,
                      lower: jnp.ndarray, upper: jnp.ndarray) -> jnp.ndarray:

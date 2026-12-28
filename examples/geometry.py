@@ -94,6 +94,7 @@ class BoxWithoutObstacle:
         self.dim = obstacle.dim
         self.box = sdfImplicit(fn=bbox_sdf, dim=self.dim)
         self.obstacle = obstacle
+        self.step_policy = obstacle.step_policy
 
     def signed_value(self, params, x):
         return jnp.maximum(self.box.signed_value(params["box"], x),
@@ -106,10 +107,11 @@ class BoxWithoutObstacle:
         return jnp.where(self.obstacle_boundary(params, x), -self.obstacle.normal_at(params["obstacle"], x),
                          self.box.normal_at(params["box"], x))
 
-    def empty_sphere(self, params, x, trust):
-        wall, wall_radius, _ = self.box.empty_sphere(params["box"], x, trust)
-        solid, solid_radius, next_trust = self.obstacle.empty_sphere(params["obstacle"], x, trust)
-        return jnp.maximum(wall, -solid), jnp.minimum(wall_radius, solid_radius), next_trust
+    def empty_sphere(self, params, x, reach):
+        wall, wall_radius, _ = self.box.empty_sphere(params["box"], x, reach)
+        solid, solid_radius, clear = self.obstacle.empty_sphere(params["obstacle"], x, reach)
+        # The wall distance is exact, so only the obstacle's bound steers the reach.
+        return jnp.maximum(wall, -solid), jnp.minimum(wall_radius, solid_radius), clear
 
 
 def saturn():

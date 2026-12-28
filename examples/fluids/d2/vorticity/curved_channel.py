@@ -32,6 +32,7 @@ from scipy.ndimage import distance_transform_edt
 from sphereWalker import WoStGradientIntegrator, WoStIntegrator
 from surfaces.implicit.lipschitz import lipschitzImplicit, sdfImplicit
 from surfaces.implicit.primitives import bbox_sdf, circle_wave2d_sdf
+from surfaces.queries import EmptySphereQuery
 
 RADIUS, THICKNESS, TOP = .2, .8, .55
 OPEN = np.pi * 5. / 6. * THICKNESS
@@ -106,7 +107,8 @@ def solve(args, output, wall_surface, wall_params, ends, *, boundary, control, f
     """Evolve a channel bounded by Dirichlet walls and the Neumann grid box."""
     lo, hi = np.asarray(ends["min_corner"]), np.asarray(ends["max_corner"])
     wall_field = lambda x: wall_surface.signed_value(wall_params, x)
-    empty_sphere = lambda p, x, tr: wall_surface.empty_sphere(p["wall"], x, tr)
+    empty_sphere = EmptySphereQuery(lambda p, x, reach: wall_surface.empty_sphere(p["wall"], x, reach),
+                                    wall_surface.step_policy)
     geometry = {"wall": wall_params, "box": ends}
     xs, ys = np.linspace(lo[0], hi[0], args.nx), np.linspace(lo[1], hi[1], args.ny)
     X, Y = np.meshgrid(xs, ys)
@@ -115,7 +117,7 @@ def solve(args, output, wall_surface, wall_params, ends, *, boundary, control, f
     cell = max(dx, dy)
 
     def wall_query(x):
-        residual, clearance, _ = wall_surface.empty_sphere(wall_params, x, jnp.asarray(4 * cell, x.dtype))
+        residual, clearance, _ = wall_surface.empty_sphere(wall_params, x, jnp.asarray(2 * cell, x.dtype))
         return residual, clearance
 
     residuals, clearances = jax.jit(jax.vmap(wall_query))(points)
@@ -403,7 +405,7 @@ def run_scene(args, parser):
     output.mkdir(parents=True, exist_ok=True)
     if not args.render:
         problem = factory_value(args, "scene", circle_wave, flux=args.flux)
-        check_surface((problem["wall_surface"], problem["wall_params"]), 2, "signed_value", "empty_sphere", "normal_at")
+        check_surface((problem["wall_surface"], problem["wall_params"]), 2, "signed_value", "empty_sphere", "step_policy", "normal_at")
         solve(args, output, **problem)
     render(output)
     print(f"Saved {output}")

@@ -51,8 +51,8 @@ class FirstBallGradientMixin:
         self.control_takes_params = control_takes_params
         self._lanes_per_start = 2 if paired else 1
 
-    def _get_initial_state(self, positions, keys, init_tr, buffer_size):
-        base = super()._get_initial_state(positions, keys, init_tr, buffer_size)
+    def _get_initial_state(self, positions, keys, init_reach, buffer_size):
+        base = super()._get_initial_state(positions, keys, init_reach, buffer_size)
         dtype = positions.dtype
         shape = base.w.shape[1:]
         if self.control_fn is not None and not self.control_takes_params:
@@ -64,8 +64,8 @@ class FirstBallGradientMixin:
             grad_source=jnp.zeros((buffer_size,) + shape + (self.dim,), dtype),
         )
 
-    def _launch_states(self, params, positions, keys, init_tr):
-        states = super()._launch_states(params, positions, keys, init_tr)
+    def _launch_states(self, params, positions, keys, init_reach):
+        states = super()._launch_states(params, positions, keys, init_reach)
         if self._lanes_per_start == 1:
             return states
 
@@ -73,7 +73,7 @@ class FirstBallGradientMixin:
 
         def start_pair(state):
             def geometry(state):
-                query = self.empty_sphere(problem, state.position, state.trust_region_size)
+                query = self.empty_sphere(problem, state.position, state.reach)
                 return self._first_ball_geometry(params, state, query)
 
             def stalled(carry):
@@ -81,9 +81,9 @@ class FirstBallGradientMixin:
                 return (status == WT.ACTIVE) & (radius == 0)
 
             def retry(carry):
-                state, (_, _, next_tr) = carry
+                state, (_, _, next_reach) = carry
                 state = state._replace(nSteps=state.nSteps + 1,
-                                       trust_region_size=jnp.asarray(next_tr, state.position.dtype),
+                                       reach=jnp.asarray(next_reach, state.position.dtype),
                                        rng_key=jr.split(state.rng_key, 4)[-1])
                 return state, geometry(state)
 
@@ -107,15 +107,15 @@ class FirstBallGradientMixin:
         return control
 
     def _first_ball_geometry(self, params, state, query):
-        radius, clearance_valid, next_tr = self._first_ball_clearance(params, state, query)
-        status = walker_status(state, query.residual, radius, next_tr, self.eps, self.max_steps)
+        radius, clearance_valid, next_reach = self._first_ball_clearance(params, state, query)
+        status = walker_status(state, query.residual, radius, next_reach, self.eps, self.max_steps)
         # The gradient needs one ball around the start point.
         status = jnp.where(~clearance_valid | (status == WT.BOUNDARY_HIT), WT.INVALID, status)
-        return status, radius, next_tr
+        return status, radius, next_reach
 
     def _first_step_plan(self, params, state, ball, *, paired=False):
         """Sample one first ball and construct its outgoing walker state(s)."""
-        status, radius, next_tr = ball
+        status, radius, next_reach = ball
         active = status == WT.ACTIVE
         advance = active & (radius > 0)
         step_radius = jnp.where(advance, radius, 0.0)
@@ -150,7 +150,7 @@ class FirstBallGradientMixin:
                 position=state.position + step_radius * direction,
                 nSteps=state.nSteps + active.astype(state.nSteps.dtype),
                 w=jnp.where(advance, state.w - control, state.w),
-                trust_region_size=jnp.where(active, next_tr, state.trust_region_size),
+                reach=jnp.where(active, next_reach, state.reach),
                 rng_key=next_key,
                 grad_weight=jnp.where(advance, weight, state.grad_weight),
                 grad_source=jnp.where(advance, source_weight, state.grad_source),
@@ -173,7 +173,7 @@ class FirstBallGradientMixin:
         # Masks, not lax.cond: under vmap cond runs both branches, which would
         # repeat the (possibly expensive) Dirichlet query.
         problem = self._problem_params(params)
-        query = self.empty_sphere(problem, state.position, state.trust_region_size)
+        query = self.empty_sphere(problem, state.position, state.reach)
         ball = self._first_ball_geometry(params, state, query)
         first_point, first_finish = self._first_step_plan(params, state, ball)
         walk_point, walk_finish = self._continuation_plan(params, state, query)

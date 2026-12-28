@@ -12,6 +12,7 @@ from examples.geometry import primitive, sphere
 from examples.walker_samples import sample_scalar
 from examples.wost import d2, d3
 from sphereWalker import WoSIntegrator, WoStIntegrator
+from surfaces.queries import EmptySphereQuery
 
 RESULTS = Path(__file__).resolve().parents[1] / "assets/example_results"
 PRIMITIVES = ("ball", "box", "capsule")
@@ -27,7 +28,8 @@ def generate(method, dim, name, n, walks, seed, output):
     sdf = np.asarray(jax.vmap(surface.signed_value, in_axes=(None, 0))(params, flat)).reshape(points.shape[:-1])
     radii = np.linalg.norm(points, axis=-1)
     eps = 2e-4
-    args = (surface.empty_sphere, lambda x: jnp.zeros((), x.dtype), lambda x: jnp.ones((), x.dtype), dim)
+    args = (EmptySphereQuery.from_surface(surface), lambda x: jnp.zeros((), x.dtype),
+            lambda x: jnp.ones((), x.dtype), dim)
     outer_params = None
     if mixed:
         outer, outer_params = sphere(dim, 1.)

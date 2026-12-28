@@ -14,6 +14,7 @@ from examples.wost.figure import render_comparison
 from examples.walker_samples import sample_scalar
 from examples import walker_problem
 from sphereWalker import WoStIntegrator
+from surfaces.queries import EmptySphereQuery
 from examples.geometry import sphere
 
 
@@ -55,7 +56,7 @@ def _compare(dim, name, truth, args):
     inner, params = sphere(dim, a)
     outer, neumann = sphere(dim, b)
     solver = WoStIntegrator(
-        inner.empty_sphere,
+        EmptySphereQuery.from_surface(inner),
         lambda x: jnp.zeros((), x.dtype),
         lambda x: jnp.ones((), x.dtype),
         dim,

@@ -1,30 +1,30 @@
-"""Geometry query adapters shared by algorithms, independent of their state.
+"""Geometry queries paired with a step policy, shared by marchers and walkers.
 
-Backend ray_step callbacks return (residual, distance, backend_flag). Only
-this adapter interprets the flag; algorithms consume the next trust region.
-Distances are world-space and ray directions must be unit length. Residuals
-are already f - level_set, on either side of the surface. A zero distance
-can mean an undecided bound, not a hit.
+A surface query returns (residual, distance, clear) for a given reach. The
+reach is the world-space distance the query looks ahead. `distance` is safe to
+advance, whatever the policy does. `clear` only steers the policy. It says that
+the bound held over the whole reach, so looking further may pay off. Residuals are
+f - level_set, on either side of the surface, and ray directions must be unit
+length. A zero distance can mean an undecided bound, not a hit. The policy
+(see `surfaces.step_policy`) turns the answer into the reach of the next query.
 """
 from typing import Any, Callable, NamedTuple
 
 import jax
 import jax.numpy as jnp
 
-from utils.helpers import update_trust_region_size
-
 
 class RayStep(NamedTuple):
     residual: jax.Array
     distance: jax.Array
-    next_trust_region: jax.Array
+    next_reach: jax.Array
     gradient: jax.Array | None = None
 
 
 class EmptySphere(NamedTuple):
     residual: jax.Array
     radius: jax.Array
-    next_trust_region: jax.Array
+    next_reach: jax.Array
 
 
 class StarRadius(NamedTuple):
@@ -40,32 +40,39 @@ class SurfaceHit(NamedTuple):
 
 
 class RayQuery:
-    """Adapt a backend's query and chosen TR policy once, outside JIT."""
-    def __init__(self, step: Callable, *, update_tr: Callable | None = None,
+    """A surface's `ray_step` and the policy that picks the next reach."""
+    def __init__(self, step: Callable, policy: Callable, *,
                  step_with_grad: Callable | None = None, needs_grad: bool = False):
         if needs_grad and step_with_grad is None:
             raise ValueError("gradient termination requires step_with_grad")
         self.step = step_with_grad if needs_grad else step
-        owner = getattr(step, '__self__', None)
-        self.update_tr = update_tr if update_tr is not None else getattr(
-            owner, 'update_ray_trust_region', update_trust_region_size)
+        self.policy = policy
         self.needs_grad = needs_grad
 
     @classmethod
-    def from_surface(cls, surface, **kwargs):
-        return cls(surface.ray_step, step_with_grad=getattr(surface, 'ray_step_with_grad', None), **kwargs)
+    def from_surface(cls, surface, *, policy: Callable | None = None, needs_grad: bool = False):
+        """Use the surface's own `step_policy` unless one is given."""
+        return cls(surface.ray_step, surface.step_policy if policy is None else policy,
+                   step_with_grad=getattr(surface, 'ray_step_with_grad', None), needs_grad=needs_grad)
 
-    def __call__(self, params: Any, position, direction, trust_region) -> RayStep:
-        values = self.step(params, position, direction, trust_region)
-        residual, distance, flag = (jnp.asarray(v).squeeze() for v in values[:3])
+    def __call__(self, params: Any, position, direction, reach) -> RayStep:
+        values = self.step(params, position, direction, reach)
+        residual, distance, clear = (jnp.asarray(v).squeeze() for v in values[:3])
         gradient = values[3] if self.needs_grad else None
-        return RayStep(residual, distance, self.update_tr(trust_region, distance, flag), gradient)
+        return RayStep(residual, distance, self.policy(reach, distance, clear), gradient)
 
 
 class EmptySphereQuery:
-    """Normalize backend empty-sphere results without changing walker behavior."""
-    def __init__(self, query: Callable):
-        self.query = query
+    """A surface's `empty_sphere` and the policy that picks the next reach."""
+    def __init__(self, sphere: Callable, policy: Callable):
+        self.sphere = sphere
+        self.policy = policy
 
-    def __call__(self, params, position, trust_region) -> EmptySphere:
-        return EmptySphere(*self.query(params, position, trust_region))
+    @classmethod
+    def from_surface(cls, surface, *, policy: Callable | None = None):
+        """Use the surface's own `step_policy` unless one is given."""
+        return cls(surface.empty_sphere, surface.step_policy if policy is None else policy)
+
+    def __call__(self, params: Any, position, reach) -> EmptySphere:
+        residual, radius, clear = self.sphere(params, position, reach)
+        return EmptySphere(residual, radius, self.policy(reach, radius, clear))

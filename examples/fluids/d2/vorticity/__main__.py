@@ -28,7 +28,7 @@ def main():
             problem = factory_value(args, "scene")
         else:
             problem = channel.obstacle_jet(args, args.grid, args.steps, args.walks)
-        check_surface((problem["surface"], problem["geometry"]), 2, "signed_value", "empty_sphere")
+        check_surface((problem["surface"], problem["geometry"]), 2, "signed_value", "empty_sphere", "step_policy")
         channel.run(**problem, stages=volume_stages(problem["name"], args))
     except (ValueError, ImportError, AttributeError) as exc:
         parser.error(str(exc))

@@ -30,6 +30,7 @@ from jax.scipy.ndimage import map_coordinates
 
 from examples.wos.common import load_volume, out_dir, plot_bc, volume_path
 from sphereWalker import WoSGradientIntegrator
+from surfaces.queries import EmptySphereQuery
 from examples.geometry import (
     BoxWithoutObstacle, armadillo_outline, crescent_field, jet_star, primitive, split_ring, staggered_crescents,
 )
@@ -115,9 +116,9 @@ def open_boundaries(vel, inlet_velocity, solid):
 
 def run(name, surface, geometry, psi_boundary, inflow, lo, hi, *, nx, ny, title, info, stages,
         steps=600, dt=.012, n_walks=64, eps=1e-3, no_slip=False, wall=None, wall_cells=3,
-        alpha=.5, max_active_states=1 << 20, n_compactions=0, init_trust_region_size=1., paired=False,
+        alpha=.5, max_active_states=1 << 20, n_compactions=0, init_reach=.5, paired=False,
         initial_jet_front=None):
-    """surface supplies signed_value and empty_sphere for the fluid domain.
+    """surface supplies signed_value, empty_sphere and step_policy for the fluid domain.
     psi_boundary(x): Dirichlet psi, use inflow.psi(y) on the inlet and outlet.
     initial_jet_front limits the initial vorticity to x <= initial_jet_front.
     """
@@ -136,7 +137,7 @@ def run(name, surface, geometry, psi_boundary, inflow, lo, hi, *, nx, ny, title,
         wall_surface, wall_params = (surface, geometry) if wall is None else wall
 
         def distance(p):
-            return wall_surface.empty_sphere(wall_params, p, jnp.asarray(2 * band, p.dtype))[1]
+            return wall_surface.empty_sphere(wall_params, p, jnp.asarray(band, p.dtype))[1]
         in_band = fluid & (np.asarray(jax.vmap(distance)(points)).reshape(ny, nx) < band)
         # Tangent t = (n_y, -n_x) of the inward normal n = -grad sdf: walls below
         # the fluid get omega < 0 for flow in +x, as in a no-slip boundary layer.
@@ -152,13 +153,14 @@ def run(name, surface, geometry, psi_boundary, inflow, lo, hi, *, nx, ny, title,
 
     def simulate():
         solver = WoSGradientIntegrator(
-            lambda p, x, tr: surface.empty_sphere(p["geometry"], x, tr), psi_boundary,
+            EmptySphereQuery(lambda p, x, reach: surface.empty_sphere(p["geometry"], x, reach),
+                             surface.step_policy), psi_boundary,
             lambda p, x: sample(p["omega"], x), dim=2, eps=eps, max_steps=4000,
             source_takes_params=True, paired=paired, control_fn=lambda x: inflow.psi(x[1]))
         pts = points[solve_mask]
         if not len(pts):
             raise ValueError("Grid has no interior solve points")
-        options = dict(init_trust_region_size=init_trust_region_size, n_samples=n_walks, steps_between_refill=16,
+        options = dict(init_reach=init_reach, n_samples=n_walks, steps_between_refill=16,
                        max_active_states=min(pts.shape[0] * n_walks, max_active_states), jit_buck_size=1024,
                        n_compactions=n_compactions, compaction_mode="geometric")
         omega = jnp.where(solid, 0., inlet[:, None])
@@ -254,14 +256,14 @@ def obstacle_jet(args, grid=(128, 64), steps=3, walks=64):
     # Match the channel blockage of the radius-0.35 gallery star.
     obstacle = check_surface(
         factory_value(args, "obstacle", lambda: armadillo_outline(scale=.36, interval_representation="endpoints")),
-        2, "signed_value", "empty_sphere",
+        2, "signed_value", "empty_sphere", "step_policy",
     )
     name = geometry_name(args, "obstacle", "jet") if args.obstacle else "armadillo_jet_scale0.36"
     scene = channel_jet(obstacle, f"{name}_{nx}x{ny}_{steps}f_{walks}w_upstream",
                         args.obstacle or "the neural armadillo")
     # Shrink the buffer as the last walks finish to avoid evaluating mostly empty batches.
     scene.update(nx=nx, ny=ny, steps=steps, n_walks=walks, paired=True,
-                 max_active_states=16_384, n_compactions=4, init_trust_region_size=.25)
+                 max_active_states=16_384, n_compactions=4, init_reach=.125)
     return scene
 
 

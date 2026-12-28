@@ -36,11 +36,11 @@ def solve_problem(dim, name, n, walks, *, surface, mixed, neumann=None, lower=No
                   boundary=lambda x: jnp.zeros((), x.dtype), source=lambda x: jnp.ones((), x.dtype),
                   inside=None, eps=1e-3, max_steps=3000, seed=0):
     """By default WoS solves inside the surface; WoSt solves outside it and inside neumann."""
-    domain, params = check_surface(surface, dim, "signed_value", "empty_sphere")
+    domain, params = check_surface(surface, dim, "signed_value", "empty_sphere", "step_policy")
     if mixed != (neumann is not None):
         raise ValueError("a Walk on Stars scene requires a reflecting surface; use WoS for Dirichlet only")
     if mixed:
-        outer, outer_params = check_surface(neumann, dim, "signed_value", "empty_sphere", "star_radius",
+        outer, outer_params = check_surface(neumann, dim, "signed_value", "empty_sphere", "step_policy", "star_radius",
                                             "intersect_ray", "normal_at", "inward_direction")
         if inside is None:
             inside = lambda x: (domain.signed_value(params, x) > 0) & (outer.signed_value(outer_params, x) < 0)

@@ -165,7 +165,7 @@ def main():
     image, niter = integrator.render(
         params=params,
         key=jax.random.PRNGKey(1),
-        init_trust_region_size=0.5,
+        init_reach=0.25,
     )
 
     Image.fromarray(np.asarray(255 * jnp.clip(image, 0.0, 1.0), dtype=np.uint8)).save(args.out)

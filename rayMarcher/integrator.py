@@ -31,14 +31,14 @@ class SimpleIntegrator:
                  surface: "ImplicitSurface", *, max_ray_march_steps: int = 128,
                  max_ray_distance: float = 20., epsilon: float = 1e-4, n_compactions: int = 4,
                  termination_crit_fn: Callable = level_set_termination_criterion,
-                 update_tr_fn: Callable | None = None, **march_options):
+                 step_policy: Callable | None = None, **march_options):
         self.camera = camera
         self.background_color = background_color
         self.surface_normal_fn = surface.normal_at
         self.marcher = RayMarcher.from_surface(
             surface, max_steps=max_ray_march_steps, max_distance=max_ray_distance,
             epsilon=epsilon, n_compactions=n_compactions,
-            termination=termination_crit_fn, update_tr=update_tr_fn, **march_options)
+            termination=termination_crit_fn, step_policy=step_policy, **march_options)
         self.max_active_states = self.marcher.max_active_states
         self._post_process_jit = jax.jit(self._post_process_impl)
 
@@ -58,10 +58,10 @@ class SimpleIntegrator:
     def render(self,
                params: Any,
                key: jax.Array,
-               init_trust_region_size: float = 0.5):
+               init_reach: float = 0.25):
         ray_origins, ray_directions = sample_camera_rays(self.camera, key)
         output_states = self.marcher.first_hit(params, ray_origins, ray_directions,
-                                               init_trust_region_size)
+                                               init_reach)
 
         image, niter = bounded_map(
             lambda states, directions: self._post_process_jit(
@@ -115,7 +115,7 @@ class MaterialIntegrator:
                  scene_bounds: SceneBounds | None = DEFAULT_SCENE_BOUNDS,
                  surface_bounds: Sequence[SceneBounds | None] | None = None,
                  termination_crit_fn: Callable = level_set_termination_criterion,
-                 update_tr_fn: Callable | None = None):
+                 step_policy: Callable | None = None):
         self.max_active_states = check_int('max_active_states', max_active_states)
         self.n_compactions = n_compactions
         self.initialize_paths = jax.jit(self._initialize_paths)
@@ -143,25 +143,25 @@ class MaterialIntegrator:
             self.surfaces, max_steps=max_ray_march_steps, max_distance=max_ray_distance,
             epsilon=epsilon, n_compactions=n_compactions, scene_bounds=scene_bounds, surface_bounds=surface_bounds,
             max_active_states=self.max_active_states,
-            termination=termination_crit_fn, update_tr=update_tr_fn,
+            termination=termination_crit_fn, step_policy=step_policy,
         )
         self._scatter = jax.jit(jax.vmap(scatter, in_axes=(None, 0, 0, 0, 0)))
 
     def intersect(self, params, ray_origins, ray_directions,
-                  init_trust_region_size=0.5, active_mask=None) -> SceneHit:
+                  init_reach=0.25, active_mask=None) -> SceneHit:
         return self.scene.closest_hit(params, ray_origins, ray_directions,
-                                      init_trust_region_size, active_mask)
+                                      init_reach, active_mask)
 
     def trace_paths(self, params: Sequence[Any], ray_origins: jax.Array,
                     ray_directions: jax.Array, key: jax.Array,
-                    init_trust_region_size: float = 0.5) -> jax.Array:
+                    init_reach: float = 0.25) -> jax.Array:
         """Trace a batch of paths, accumulating background radiance at misses."""
         if ray_origins.ndim != 2 or ray_origins.shape != ray_directions.shape or ray_origins.shape[1] != 3:
             raise ValueError('path origins/directions must have matching (N, 3) shapes')
         dtype = jnp.result_type(ray_origins, ray_directions, jnp.float32)
         ray_origins, ray_directions = jnp.asarray(ray_origins, dtype), jnp.asarray(ray_directions, dtype)
         _, colors, _ = run_bounded_batch(
-            (params, init_trust_region_size), (ray_origins, ray_directions, key),
+            (params, init_reach), (ray_origins, ray_directions, key),
             jnp.zeros_like(ray_origins), initialize=self.initialize_paths, step_batch=self._step_paths,
             finished_mask=finished_rays, write_finished=write_paths, mask_padding=mask_finished_padding,
             batch_size=ray_origins.shape[0], max_active_states=self.max_active_states,
@@ -180,10 +180,10 @@ class MaterialIntegrator:
                          keys, jnp.zeros(indices.size, jnp.int32), ~valid)
 
     def _step_paths(self, payload, state):
-        params, init_trust_region_size = payload
+        params, init_reach = payload
         origins, directions, throughput, colors, keys, depth, done = state
         active = ~done
-        hit = self.intersect(params, origins, directions, init_trust_region_size, active)
+        hit = self.intersect(params, origins, directions, init_reach, active)
         background = sky_background(directions, self.background_color)
         escaped = active & ~hit.hit_flag
         colors = colors + jnp.where(escaped[:, None], throughput * background, 0.)
@@ -211,10 +211,10 @@ class MaterialIntegrator:
                          ~active | (depth >= self.max_depth))
 
     def render(self, params: Sequence[Any], key: jax.Array,
-               init_trust_region_size: float = 0.5) -> jax.Array:
+               init_reach: float = 0.25) -> jax.Array:
         if (self.camera.image_height, self.camera.image_width) != (self.image_height, self.image_width):
             raise ValueError("camera resolution cannot change after construction")
         camera_key, path_key = jr.split(key)
         origins, directions = sample_camera_rays(self.camera, camera_key, self.samples_per_pixel)
-        colors = self.trace_paths(params, origins, directions, path_key, init_trust_region_size)
+        colors = self.trace_paths(params, origins, directions, path_key, init_reach)
         return colors.reshape(self.image_height, self.image_width, self.samples_per_pixel, 3).mean(axis=2)

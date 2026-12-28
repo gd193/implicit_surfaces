@@ -13,7 +13,7 @@ class WalkerState(NamedTuple):
     position: jnp.ndarray # shape (dim, )
     nSteps: jnp.ndarray  # shape ()
     w: jnp.ndarray       # shape ()
-    trust_region_size: jnp.ndarray # shape ()
+    reach: jnp.ndarray # shape ()
     rng_key: jnp.ndarray # PRNG key
     done_flag: jnp.ndarray # phase completion, not necessarily a valid sample
     status: jnp.ndarray
@@ -30,7 +30,7 @@ class StarWalkerState(NamedTuple):
     position: jnp.ndarray
     nSteps: jnp.ndarray
     w: jnp.ndarray
-    trust_region_size: jnp.ndarray
+    reach: jnp.ndarray
     rng_key: jnp.ndarray
     done_flag: jnp.ndarray
     status: jnp.ndarray
@@ -41,7 +41,7 @@ class GradientWalkerState(NamedTuple):
     position: jnp.ndarray # shape (dim, )
     nSteps: jnp.ndarray  # shape ()
     w: jnp.ndarray       # shape value_shape, u(y) estimate minus control
-    trust_region_size: jnp.ndarray # shape ()
+    reach: jnp.ndarray # shape ()
     rng_key: jnp.ndarray # PRNG key
     done_flag: jnp.ndarray # phase completion, not necessarily a valid sample
     status: jnp.ndarray
@@ -53,7 +53,7 @@ class GradientStarWalkerState(NamedTuple):
     position: jnp.ndarray
     nSteps: jnp.ndarray
     w: jnp.ndarray
-    trust_region_size: jnp.ndarray
+    reach: jnp.ndarray
     rng_key: jnp.ndarray
     done_flag: jnp.ndarray
     status: jnp.ndarray
@@ -67,7 +67,7 @@ class DifferentialWalkerState(NamedTuple):
     boundary_hit_position: jnp.ndarray # shape (dim, ) # position where boundary was hit in phase 0
     nSteps: jnp.ndarray # shape ()
     w: jnp.ndarray # shape ()
-    trust_region_size: jnp.ndarray # shape ()
+    reach: jnp.ndarray # shape ()
     rng_key: jnp.ndarray # PRNG key
     done_flag: jnp.ndarray # phase completion, not necessarily a valid sample
     status: jnp.ndarray

@@ -64,7 +64,7 @@ def _run_vector_volume(name, surface, params, g, lo, hi, *, title, info, slices,
 def scene_torus(args):
     name = geometry_name(args, "surface", "torus")
     n, lo, hi = 97, (-1., -1., -1.), (1., 1., 1.)
-    surface, params = check_surface(factory_value(args, "surface", geometry.torus), 3, "signed_value", "empty_sphere")
+    surface, params = check_surface(factory_value(args, "surface", geometry.torus), 3, "signed_value", "empty_sphere", "step_policy")
     g = lambda x: jnp.cos(3. * jnp.arctan2(x[1], x[0]))
     solve_now, render_now = _stages(name, args.solve, args.render)
     if solve_now:
@@ -94,7 +94,7 @@ def scene_torus(args):
 
 def scene_saturn(args):
     name = geometry_name(args, "surface", "saturn")
-    surface, params = check_surface(factory_value(args, "surface", geometry.saturn), 3, "signed_value", "empty_sphere")
+    surface, params = check_surface(factory_value(args, "surface", geometry.saturn), 3, "signed_value", "empty_sphere", "step_policy")
     g = harmonic_gradient
     solve_now, render_now = _stages(name, args.solve, args.render)
     _run_vector_volume(
@@ -112,7 +112,7 @@ def scene_twisted_torus(args):
     name = geometry_name(args, "surface", "twisted_torus")
     surface, params = check_surface(
         factory_value(args, "surface", lambda: geometry.twisted_torus(interval_representation="endpoints")),
-        3, "signed_value", "empty_sphere",
+        3, "signed_value", "empty_sphere", "step_policy",
     )
     g = harmonic_gradient
     solve_now, render_now = _stages(name, args.solve, args.render)

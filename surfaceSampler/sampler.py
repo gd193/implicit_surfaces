@@ -55,39 +55,32 @@ class SurfaceSampler:
     excursions smaller than that threshold are then omitted.
     Finite hit-band continuation can still miss features thinner than its step.
     Incomplete sampling raises unless return_details or allow_incomplete is set.
-    Construct from a surface with from_surface(), or supply a callback that
-    returns the shifted residual.
+    Construct from a surface with from_surface(), or supply a RayQuery whose
+    step returns the shifted residual.
     """
-    def __init__(self, 
-                 # ray_march_fn: (params, positions, directions, trust_region_size) -> (fn_val, t_step, inside_tr)
-                 ray_march_fn: Callable[[Any, jnp.ndarray, jnp.ndarray, jnp.ndarray], tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]],
-                 dim: int, max_step: int, epsilon: float, max_hits: int, init_trust_region_size: float,
+    def __init__(self, query: RayQuery,
+                 dim: int, max_step: int, epsilon: float, max_hits: int, init_reach: float,
                  n_compactions: int = 10,
                  ray_sample_batch_size: int=1000000, ray_sample_max_iter: int=1000, 
                  debug: bool = False,
                  *, max_active_states: int = DEFAULT_MAX_ACTIVE_STATES,
                  lipschitz_bound: float | None = None,
                  continuation: Callable | None = None,
-                 query: RayQuery | None = None,
-                 update_tr_fn: Callable | None = None,
                  crossings_only: bool = False):
         if dim not in (2, 3) or max_step < 1 or max_hits < 1:
             raise ValueError('dim must be 2 or 3; max_step and max_hits must be positive')
         if not math.isfinite(epsilon) or epsilon <= 0:
             raise ValueError('epsilon must be finite and positive')
-        if not math.isfinite(init_trust_region_size) or init_trust_region_size <= 0:
-            raise ValueError('initial trust region must be finite and positive')
+        if not math.isfinite(init_reach) or init_reach <= 0:
+            raise ValueError('initial reach must be finite and positive')
         self.max_active_states = check_int('max_active_states', max_active_states)
         self.initialize = jax.jit(self._initialize)
-        self.query = query if query is not None else RayQuery(ray_march_fn, update_tr=update_tr_fn)
+        self.query = query
         self.dim = dim
         self.max_step = max_step
         self.max_hits = max_hits
         self.crossings_only = crossings_only
         self.epsilon = epsilon
-        if lipschitz_bound is None and continuation is None:
-            surface = getattr(ray_march_fn, '__self__', None)
-            lipschitz_bound = getattr(surface, 'lipschitz_bound', None)
         if continuation is not None and lipschitz_bound is not None:
             raise ValueError('choose continuation or lipschitz_bound, not both')
         if continuation is None:
@@ -95,7 +88,7 @@ class SurfaceSampler:
                 raise ValueError('sampling needs lipschitz_bound or an explicit continuation policy')
             continuation = LipschitzContinuation(lipschitz_bound)
         self.continuation = continuation
-        self.init_trust_region_size = init_trust_region_size
+        self.init_reach = init_reach
         self.ray_sample_batch_size = ray_sample_batch_size
         self.ray_sample_max_iter = ray_sample_max_iter
         self.debug = debug
@@ -106,20 +99,22 @@ class SurfaceSampler:
 
     @classmethod
     def from_surface(cls, surface, *, max_step=256, epsilon=1e-4,
-                     max_hits=16, init_trust_region_size=0.5,
-                     update_tr_fn=None, **kwargs):
-        query = RayQuery.from_surface(surface, update_tr=update_tr_fn)
+                     max_hits=16, init_reach=0.25,
+                     step_policy=None, **kwargs):
+        query = RayQuery.from_surface(surface, policy=step_policy)
         if kwargs.get('crossings_only', False):
             # Use the same field as contains()/boundary labels. A fused bound
             # may round its centre coefficient differently at a box seam.
-            def crossing_step(params, x, direction, trust_region):
-                _, distance, flag = surface.ray_step(params, x, direction, trust_region)
-                return surface.signed_value(params, x), distance, flag
-            query = RayQuery(crossing_step, update_tr=query.update_tr)
-        return cls(surface.ray_step, dim=surface.dim,
+            def crossing_step(params, x, direction, reach):
+                _, distance, clear = surface.ray_step(params, x, direction, reach)
+                return surface.signed_value(params, x), distance, clear
+            query = RayQuery(crossing_step, query.policy)
+        if kwargs.get('continuation') is None:
+            kwargs.setdefault('lipschitz_bound', getattr(surface, 'lipschitz_bound', None))
+        return cls(query, dim=surface.dim,
                    max_step=max_step, epsilon=epsilon, max_hits=max_hits,
-                   init_trust_region_size=init_trust_region_size,
-                   query=query, **kwargs)
+                   init_reach=init_reach,
+                   **kwargs)
 
     def sample_rays_batched(self, key: jax.Array, 
                             bbox_mins: jnp.ndarray, 
@@ -193,7 +188,7 @@ class SurfaceSampler:
 
     def step_fn(self, params: Any, state: MultiHitRayState) -> MultiHitRayState:
         position = state.ray_origin + state.ray_direction * state.t
-        query = self.query(params, position, state.ray_direction, state.trust_region_size)
+        query = self.query(params, position, state.ray_direction, state.reach)
         in_band = jnp.abs(query.residual) < self.epsilon
         valid = jnp.isfinite(query.residual) & jnp.isfinite(query.distance) & (query.distance >= 0)
         event = in_band & ~state.in_hit_band
@@ -226,7 +221,7 @@ class SurfaceSampler:
         capacity = count >= self.max_hits
         continuing = ~at_exit & ~capacity & (niter < self.max_step)
         valid = valid & (~continuing | (jnp.isfinite(advance) & (advance >= 0)
-                        & jnp.isfinite(query.next_trust_region) & (query.next_trust_region > 0)
+                        & jnp.isfinite(query.next_reach) & (query.next_reach > 0)
                         & (~in_band | (jnp.isfinite(escape) & (escape > 0)))))
         status = jnp.where(~valid, Termination.INVALID,
                  jnp.where(at_exit & ~overflow, Termination.EXIT,
@@ -238,7 +233,7 @@ class SurfaceSampler:
             t_hits=hits, hit_counts=count, in_hit_band=in_band,
             last_value=jnp.where(significant, query.residual, state.last_value),
             last_t=jnp.where(significant, state.t, state.last_t),
-            trust_region_size=jnp.where(done, state.trust_region_size, query.next_trust_region),
+            reach=jnp.where(done, state.reach, query.next_reach),
             done_flag=done, status=status,
         )
         return jax.tree.map(lambda old, new: jnp.where(state.done_flag, old, new), state, updated)
@@ -278,7 +273,7 @@ class SurfaceSampler:
             hit_counts=jnp.zeros(n, jnp.int32), in_hit_band=jnp.zeros(n, bool),
             last_value=jnp.zeros(n, origins.dtype), last_t=jnp.zeros(n, origins.dtype),
             ray_origin=origins, ray_direction=directions,
-            trust_region_size=jnp.full(n, self.init_trust_region_size, origins.dtype),
+            reach=jnp.full(n, self.init_reach, origins.dtype),
             done_flag=~valid, status=status,
         )
         return state

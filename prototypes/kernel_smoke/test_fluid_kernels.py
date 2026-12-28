@@ -167,6 +167,8 @@ def test_grid_local_gradient(dtype, pairs, draws):
 ])
 def test_local_gradient_dispatch(platform, supported):
     from prototypes.kernel_smoke.dirichlet import make_dirichlet_gradient_solve
+    from surfaces.queries import EmptySphereQuery
+    from surfaces.step_policy import fixed_reach
     signature = np.arange(1, 10, dtype=np.float32).reshape(3, 3)/8
 
     def source(params, x):
@@ -183,7 +185,8 @@ def test_local_gradient_dispatch(platform, supported):
         results = []
         for callback in (None, cuda):
             solve = make_dirichlet_gradient_solve(
-                lambda p, x, tr: (jnp.linalg.norm(x)-1., 1.-jnp.linalg.norm(x), tr),
+                EmptySphereQuery(lambda p, x, reach: (jnp.linalg.norm(x)-1., 1.-jnp.linalg.norm(x), True),
+                                 fixed_reach),
                 lambda x: jnp.zeros(3, x.dtype), source, dim=3, source_takes_params=True,
                 max_steps=2, gradient_source_samples=3, local_gradient_cuda=callback)
             results.append(solve(params, points, jax.random.PRNGKey(4), 1., 2,

@@ -47,7 +47,7 @@ class WalkIntegrator(MCIntegrator[StateT]):
     """
 
     def __init__(self,
-                 empty_sphere_fn: Callable[[Any, jnp.ndarray, jnp.ndarray], Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]],
+                 empty_sphere: EmptySphereQuery,
                  boundary_condition_fn: Callable[[jnp.ndarray], jnp.ndarray],
                  source_term_fn: Callable[..., jnp.ndarray],
                  dim: int,
@@ -62,7 +62,7 @@ class WalkIntegrator(MCIntegrator[StateT]):
             raise ValueError('walk integrators support dimensions 2 and 3')
         check_int('source_samples', source_samples)
         super().__init__(dim, max_steps=max_steps, print_progress=print_progress)
-        self.empty_sphere = EmptySphereQuery(empty_sphere_fn)
+        self.empty_sphere = empty_sphere
         self.boundary_condition_fn = boundary_condition_fn
         self.source_term = source_term_fn
         self.eps = eps
@@ -118,14 +118,14 @@ class WalkIntegrator(MCIntegrator[StateT]):
         return self._terminal_value(state)
 
     def _first_ball_clearance(self, params: Any, state: StateT, query: EmptySphere):
-        """(radius, valid, next_tr) of a ball around the start that may hold a gradient.
+        """(radius, valid, next_reach) of a ball around the start that may hold a gradient.
 
         valid is checked before any clipping, so an invalid (e.g. +inf)
-        clearance cannot become a finite radius. next_tr is the trust region
+        clearance cannot become a finite radius. next_reach is the reach
         for a zero-radius retry.
         """
         radius = query.radius
-        return radius, jnp.isfinite(radius) & (radius >= 0), query.next_trust_region
+        return radius, jnp.isfinite(radius) & (radius >= 0), query.next_reach
 
     @abc.abstractmethod
     def _continuation_step(self, params: Any, state: StateT, query: EmptySphere) -> StateT:
@@ -142,7 +142,7 @@ class WalkIntegrator(MCIntegrator[StateT]):
         return None, lambda source: self._continuation_step(params, state, query)
 
     def step(self, params: Any, state: StateT) -> StateT:
-        query = self.empty_sphere(self._problem_params(params), state.position, state.trust_region_size)
+        query = self.empty_sphere(self._problem_params(params), state.position, state.reach)
         return self._continuation_step(params, state, query)
 
     # ------------------------------------------------------------ WoS step
@@ -153,8 +153,8 @@ class WalkIntegrator(MCIntegrator[StateT]):
         See `_continuation_plan`. accumulate_source may be a Python or traced
         bool; False (Python) skips the source integral entirely.
         """
-        residual, radius, next_tr = query
-        status = walker_status(state, residual, radius, next_tr, self.eps, self.max_steps)
+        residual, radius, next_reach = query
+        status = walker_status(state, residual, radius, next_reach, self.eps, self.max_steps)
         active = status == WT.ACTIVE
         dtype = state.position.dtype
         sphere_key, ball_key, next_key = jr.split(state.rng_key, 3)
@@ -194,7 +194,7 @@ class WalkIntegrator(MCIntegrator[StateT]):
                 position=jnp.where(active, state.position + radius * direction, state.position),
                 nSteps=state.nSteps + active.astype(state.nSteps.dtype),
                 w=jnp.where(active, w, state.w),
-                trust_region_size=jnp.where(active, next_tr, state.trust_region_size),
+                reach=jnp.where(active, next_reach, state.reach),
                 rng_key=next_key,
                 done_flag=~active,
                 status=status,

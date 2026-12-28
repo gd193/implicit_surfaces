@@ -1,12 +1,21 @@
 import jax
 import jax.numpy as jnp
-from typing import Callable, Optional, Tuple, Any
+from typing import Any, Callable, Tuple
 import abc
 
 from .primitives import safe_norm
 
 
 class ImplicitSurface(abc.ABC):
+    """Geometry queries on a level set.
+
+    `ray_step` and `empty_sphere` answer for the reach they are given. Subclasses
+    name the default rule for the next reach as `step_policy`, one of
+    `surfaces.step_policy`, which marchers and walkers apply between queries.
+    """
+
+    step_policy: Callable
+
     def __init__(self, fn: Callable[[Any, jnp.ndarray], jnp.ndarray], level_set: float, dim: int):
         self.fn = fn
         self.level_set = level_set
@@ -57,21 +66,17 @@ class ImplicitSurface(abc.ABC):
 
 
     @abc.abstractmethod
-    def empty_sphere(self, params: jnp.ndarray, x: jnp.ndarray, trust_region_size: jnp.ndarray,
-                     upper_lower_flag: Optional[jnp.ndarray]=None) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    def empty_sphere(self, params: Any, x: jnp.ndarray, reach: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
         """
-        Compute the largest empty sphere around the given position within the trust region.
+        Radius of a provably empty sphere around x.
         args:
-            params (jnp.ndarray): The parameters of the implicit surface function.
-            x (jnp.ndarray)(dim,): The current position of the walker
-            trust_region_size (jnp.ndarray)(,): The current trust region size
-            upper_lower_flag (Optional[str]): If 'upper', use upper bounds for computing the empty sphere.
-            If 'lower', use lower bounds. If None, use both and take the minimum radius to not switch level set sides.
+            params: The parameters of the implicit surface function.
+            x (jnp.ndarray)(dim,): Center of the sphere
+            reach (jnp.ndarray)(,): Radius within which the field is bounded
         Returns:
-            fn_val (jnp.ndarray)(,): f(x) − level_set at the current position
-            radius (jnp.ndarray)(,): radius of the largest provably-empty sphere
-            next_trust_region_size (jnp.ndarray)(,): adaptive TR size for the *next* step.
-                The update rule and width limits are surface-specific.
+            residual (jnp.ndarray)(,): f(x) − level_set
+            radius (jnp.ndarray)(,): radius of the empty sphere. Zero means undecided.
+            clear (jnp.ndarray)(,): bool. True iff the bound rules out a surface within the reach.
         """
         raise NotImplementedError("This method should be implemented by subclasses.")
     
@@ -85,12 +90,12 @@ class ImplicitSurface(abc.ABC):
         """
         center = 0.5 * (lower + upper)
         half_diag = 0.5 * jnp.linalg.norm(upper - lower)
-        # empty_sphere uses 0.5 * tr internally and backends such as jnpbounded clamp
-        # the radius to it, so query a TR slightly larger than the circumscribed
-        # sphere. The radius must then strictly exceed half_diag with a margin, so a
-        # plane clipping a corner cannot be falsely certified.
+        # Backends such as jnpbounded clamp the radius to the reach, so query a
+        # reach slightly larger than the circumscribed sphere. The radius must then
+        # strictly exceed half_diag with a margin, so a plane clipping a corner
+        # cannot be falsely certified.
         margin = 1e-6
-        fn_val, radius, _ = self.empty_sphere(params, center, 2.0 * half_diag * (1.0 + 2.0 * margin))
+        fn_val, radius, _ = self.empty_sphere(params, center, half_diag * (1.0 + 2.0 * margin))
         sign = jnp.sign(fn_val).astype(jnp.int8)
         classified = radius > half_diag * (1.0 + margin)
         return jnp.where(classified, sign, jnp.int8(0))
@@ -131,43 +136,32 @@ class ImplicitSurface(abc.ABC):
 
     @abc.abstractmethod
     def ray_step(self, params: jnp.ndarray, ray_origin: jnp.ndarray,
-                 ray_direction: jnp.ndarray, trust_region_size: jnp.ndarray,
-                 upper_lower_flag: Optional[jnp.ndarray]=None) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+                 ray_direction: jnp.ndarray, reach: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
         """
-        Compute the ray step from the current position along the ray direction.
+        Safe step from the current position along the ray.
         args:
-            params (jnp.ndarray): The parameters of the implicit surface function.
-            ray_origin (jnp.ndarray)(dim,): The current position of the walker
-            ray_direction (jnp.ndarray)(dim,): The current ray direction
-            trust_region_size (jnp.ndarray)(,): The current trust region size
-            upper_lower_flag (Optional[str]): If 'upper', use upper bounds for computing the ray step.
-            If 'lower', use lower bounds. If None, use both and take the minimum step size to not switch level set sides.
+            params: The parameters of the implicit surface function.
+            ray_origin (jnp.ndarray)(dim,): The current position on the ray
+            ray_direction (jnp.ndarray)(dim,): Unit direction
+            reach (jnp.ndarray)(,): Length of the segment on which the field is bounded
         Returns:
-            fn_val (jnp.ndarray)(,): f(ray_origin) − level_set at the current position
-            step_size (jnp.ndarray)(,): forward step distance along the ray
-            in_tr_complement (jnp.ndarray)(,): bool. True iff the polynomial / classifier
-                proved no level-set crossing inside the trust region (= safe, full step
-                taken, integrator should *grow* tr next iteration). False when a crossing
-                was found inside tr (= step stopped at root, integrator should *shrink* tr).
-                `surfaces.queries.RayQuery` turns it into the next trust region.
+            residual (jnp.ndarray)(,): f(ray_origin) − level_set
+            distance (jnp.ndarray)(,): distance to advance without passing a surface
+            clear (jnp.ndarray)(,): bool. True iff the bound rules out a surface within the reach.
         """
         raise NotImplementedError("This method should be implemented by subclasses.")
 
     def ray_step_with_grad(self, params: Any, ray_origin: jnp.ndarray,
-                           ray_direction: jnp.ndarray, trust_region_size: jnp.ndarray,
-                           upper_lower_flag: Optional[jnp.ndarray] = None
-                           ) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+                           ray_direction: jnp.ndarray, reach: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
         """
         Same as `ray_step` but also returns ∇f(ray_origin) — shape (dim,).
         Default: call `ray_step`, then `jax.grad(self.__call__)`. Subclasses with a
-        cheaper grad path (e.g. autobound's polynomial) override this to avoid the
-        extra autograd pass. `RayQuery` picks this method at construction only
-        when the chosen termination criterion declares `needs_grad = True`.
+        cheaper grad path override this to avoid the extra autograd pass.
+        `RayQuery` picks this method at construction only when the chosen termination criterion declares `needs_grad = True`.
         """
-        fn_val, t_step, in_tr = self.ray_step(params, ray_origin, ray_direction,
-                                               trust_region_size, upper_lower_flag)
+        residual, distance, clear = self.ray_step(params, ray_origin, ray_direction, reach)
         grad = self.spatial_derivative(params, ray_origin)
-        return fn_val, t_step, in_tr, grad
+        return residual, distance, clear, grad
 
     def parameter_derivative(self, params: Any, x: jnp.ndarray) -> jnp.ndarray:
         """

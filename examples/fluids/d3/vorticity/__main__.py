@@ -38,7 +38,7 @@ def main():
             pair = factory_value(args, "surface", built_in)
             name = geometry_name(args, "surface", "fluid_twisted_torus" if not args.surface else "fluid_interior")
             problem = interior.interior_flow(pair, name, args.surface or "Neural twisted torus (twist 10)")
-        check_surface((problem["surface"], problem["params"]), 3, "signed_value", "empty_sphere")
+        check_surface((problem["surface"], problem["params"]), 3, "signed_value", "empty_sphere", "step_policy")
         if getattr(args, "scene", None):
             problem = dict(problem, name=geometry_name(args, "scene", problem["name"]))
         interior.run3d(**problem, stages=volume_stages(problem["name"], args))

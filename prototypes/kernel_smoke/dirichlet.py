@@ -55,7 +55,7 @@ class _FluidPairs(WoSIntegrator):
                 jnp.zeros((n, len(WT)), jnp.int32), jnp.zeros(n, jnp.int32))
 
     @partial(jax.jit, static_argnums=(0, 4))
-    def _get_initial_state(self, seeds, keys, trust_radius, size):
+    def _get_initial_state(self, seeds, keys, init_reach, size):
         split = jax.vmap(lambda k: jr.split(k, 4))(keys)
         directions = jax.vmap(lambda k: sample_uniform_2sphere(k, seeds.dtype))(split[:, 0])
         radius = seeds[:, 3]
@@ -69,7 +69,7 @@ class _FluidPairs(WoSIntegrator):
         key_shape = walk_key.shape[1:]
         walk_keys = jnp.broadcast_to(walk_key[:, None], (size, 2)+key_shape)
         walkers = super()._get_initial_state(
-            positions.reshape(-1, 3), walk_keys.reshape((2*size,)+key_shape), trust_radius, 2*size)
+            positions.reshape(-1, 3), walk_keys.reshape((2*size,)+key_shape), init_reach, 2*size)
         walkers = walkers._replace(w=jnp.zeros((2*size, 3), seeds.dtype))
         walkers = jax.tree.map(lambda a: a.reshape((size, 2)+a.shape[1:]), walkers)
         # Invalid starts never launch their legs; the finished pair is reduced
@@ -247,7 +247,7 @@ def make_dirichlet_gradient_solve(empty_sphere, boundary, source, *, dim,
                 default=lambda *args: reference(*args, pairs=pairs))
 
     @jax.jit
-    def prepare(params, points, trust_radius):
+    def prepare(params, points, reach):
         """Seeds (point, first-ball radius); radius 0 marks an invalid start.
 
         A start needs a finite residual off the
@@ -255,7 +255,7 @@ def make_dirichlet_gradient_solve(empty_sphere, boundary, source, *, dim,
         so an undecided (zero) radius is invalid too.
         """
         residual, radii, _ = jax.vmap(
-            lambda x: paired.empty_sphere(params, x, trust_radius))(points)
+            lambda x: paired.empty_sphere(params, x, reach))(points)
         valid = (jnp.all(jnp.isfinite(points), axis=-1) & jnp.isfinite(residual)
                  & (jnp.abs(residual) > paired.eps) & jnp.isfinite(radii) & (radii > 0))
         radii = jnp.where(valid, radii, 0.).astype(points.dtype)
@@ -269,7 +269,7 @@ def make_dirichlet_gradient_solve(empty_sphere, boundary, source, *, dim,
         n_steps = jnp.where(radii > 0, 1 + details.nSteps/2, 0.)
         return WalkerDiagnostics(points, gradient+local, successful, counts, n_steps)
 
-    def integrate(params, points, key, init_trust_region_size, n_samples, **options):
+    def integrate(params, points, key, init_reach, n_samples, **options):
         n_samples = check_int('n_samples', n_samples, minimum=2)
         if n_samples % 2:
             raise ValueError('kernel smoke requires an even number of walks')
@@ -281,8 +281,8 @@ def make_dirichlet_gradient_solve(empty_sphere, boundary, source, *, dim,
         check_int('max_active_states', active, minimum=2)  # paired walks
         # The public limit counts individual walks, not pairs.
         options['max_active_states'] = active//2
-        seeds, radii = prepare(params, points, init_trust_region_size)
-        details = paired.integrate_batch(params, seeds, key, init_trust_region_size,
+        seeds, radii = prepare(params, points, init_reach)
+        details = paired.integrate_batch(params, seeds, key, init_reach,
                                          n_samples=pairs, return_details=True, **options)
         local = local_gradient(prepare_local_source(params), points, radii, key, pairs=pairs)
         return finish(points, details, local, radii)

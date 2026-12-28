@@ -46,7 +46,7 @@ class ImplicitScene:
         self._normal_fns = tuple(jax.jit(jax.vmap(s.normal_at, in_axes=(None, 0))) for s in self.surfaces)
 
     def closest_hit(self, params: Sequence[Any], ray_origins: jax.Array,
-                  ray_directions: jax.Array, init_trust_region_size: float = 0.5,
+                  ray_directions: jax.Array, init_reach: float = 0.25,
                   active_mask: jax.Array | None = None) -> SceneHit:
         """Return the nearest implicit-surface hit for each input ray."""
         if len(params) != len(self.surfaces):
@@ -60,7 +60,7 @@ class ImplicitScene:
         statuses = []
         for index, (marcher, surface_params) in enumerate(zip(self.marchers, params)):
             result = marcher.first_hit(surface_params, ray_origins, ray_directions,
-                                       init_trust_region_size, active_mask)
+                                       init_reach, active_mask)
             statuses.append(result.status)
             distance = jnp.linalg.norm(result.ray_position - ray_origins, axis=-1)
             closer = result.hit_flag & (distance < nearest)

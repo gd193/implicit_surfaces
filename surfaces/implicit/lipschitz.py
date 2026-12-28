@@ -2,15 +2,15 @@ import math
 
 import jax.numpy as jnp
 
+from surfaces.step_policy import fixed_reach
+
 from .base import ImplicitSurface
 from .primitives import sdfnd
 
 
 class lipschitzImplicit(ImplicitSurface):
-    @staticmethod
-    def update_ray_trust_region(trust_region, distance, backend_flag):
-        # This backend's ray distance does not depend on a local trust region.
-        return trust_region
+    # The bound is global, so the distance does not depend on the reach.
+    step_policy = staticmethod(fixed_reach)
 
     def __init__(self, lipschitz_bound: float, **kwargs):
         """
@@ -26,16 +26,12 @@ class lipschitzImplicit(ImplicitSurface):
         self.lipschitz_bound = lipschitz_bound
 
 
-    def empty_sphere(self, params, x, trust_region_size, upper_lower_flag = None):
-        """Lipschitz-derived empty sphere: r = |f(x) - level_set| / L is the
-        smallest distance to the level set. Returns (fn_val_minus_level_set,
-        radius, next_tr). With a global Lipschitz constant the TR is irrelevant
-        for safety, so we pass the radius itself as next_tr — WoSIntegrator
-        will then sample within that ball next iteration."""
-        fn_val = self(params, x) - self.level_set
-        radius = jnp.abs(fn_val) / self.lipschitz_bound
-        return fn_val, radius, radius
-    
+    def empty_sphere(self, params, x, reach):
+        """Radius |f(x) − level_set| / L, which may exceed the reach."""
+        residual = self(params, x) - self.level_set
+        radius = jnp.abs(residual) / self.lipschitz_bound
+        return residual, radius, radius > reach
+
 
     def box_bounds(self, params, lower, upper):
         """
@@ -49,15 +45,9 @@ class lipschitzImplicit(ImplicitSurface):
         return fn_c - slack, fn_c + slack
 
 
-    def ray_step(self, params, ray_origin, ray_direction, trust_region_size, upper_lower_flag = None):
-        """Lipschitz sphere-trace step: t_step = |f - level_set| / L.
-        Third return is `in_tr_complement` (True ⇔ no level-set crossing inside
-        the step we just bounded). For Lipschitz, the step is the *largest
-        guaranteed-empty distance*, so we step into a region that's provably
-        away from the surface — return True (no crossing in this step)."""
-        fn_val = self(params, ray_origin) - self.level_set
-        t_step = jnp.abs(fn_val) / self.lipschitz_bound
-        return fn_val, t_step, jnp.asarray(True)
+    def ray_step(self, params, ray_origin, ray_direction, reach):
+        """Sphere tracing: the empty radius is safe in every direction."""
+        return self.empty_sphere(params, ray_origin, reach)
 
 
 class sdfImplicit(lipschitzImplicit):

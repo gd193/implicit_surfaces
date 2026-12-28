@@ -16,14 +16,6 @@ python -m examples.fluids.d2.vorticity.jet_figure
 
 The solve writes `omega` and `speed` to `outputs/renders/wos/armadillo_jet_scale0.36_128x64_3f_64w_upstream/volume.npz`. The figure command reads that volume and exports the final fields and a three-frame preview to `assets/example_results/fluids/`. Use `jet --grid NX NY --steps N --walks W --solve` to change the run size. Walks launch in pairs.
 
-For the neural obstacle, pass `trust_region_update="damped_ratio"` to try the damped trust-region update. It scales the next width by the square root of the ratio of the uncapped polynomial radius to the current half-width, with the multiplier limited to [0.5, 2]. The current walk step uses the certified radius, and `grow_shrink` is the default update.
-
-```sh
-python -m examples.fluids.d2.vorticity jet --solve \
-  --obstacle examples.geometry:armadillo_outline \
-  --obstacle-kwargs '{"scale":0.36,"trust_region_update":"damped_ratio","interval_representation":"midpoint_radius"}'
-```
-
 When supplying a Taylor-bounded obstacle factory, set `interval_representation` to `"midpoint_radius"` or `"endpoints"`. The built-in jet scene specifies `"endpoints"`.
 
 The figure command accepts `--shape disk`, `square`, `capsule`, `star`, or
@@ -32,7 +24,7 @@ with 48 walks per point and a timestep of 0.025. The separate
 `python -m examples.fluids.d2.vorticity curved-channel` example uses Walk on Stars
 with Dirichlet walls and Neumann ends.
 
-To use your own 2D obstacle, supply a factory returning `(surface, params)`. The jet uses its `signed_value` and `empty_sphere` queries. Place the obstacle inside the channel, which spans x from −1.5 to 2.5 and y from −1 to 1. For example, this command moves a disk off the jet centerline.
+To use your own 2D obstacle, supply a factory returning `(surface, params)`. The jet uses its `signed_value` and `empty_sphere` queries and its `step_policy`. Place the obstacle inside the channel, which spans x from −1.5 to 2.5 and y from −1 to 1. For example, this command moves a disk off the jet centerline.
 
 ```sh
 python -m examples.fluids.d2.vorticity jet --solve \

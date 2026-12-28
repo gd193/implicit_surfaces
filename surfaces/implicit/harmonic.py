@@ -1,6 +1,8 @@
-from typing import Tuple, Optional
+from typing import Tuple
 
 import jax.numpy as jnp
+
+from surfaces.step_policy import fixed_reach
 
 from .base import ImplicitSurface
 
@@ -11,10 +13,8 @@ class harmonicImplicit(ImplicitSurface):
     Inherits from ImplicitSurface.
     """
 
-    @staticmethod
-    def update_ray_trust_region(trust_region, distance, backend_flag):
-        # The Harnack radius is set by the field's singularities, not by a local trust region.
-        return trust_region
+    # The radius is set by the field's singularities, not by the reach.
+    step_policy = staticmethod(fixed_reach)
 
     def __init__(self, alpha, **kwargs):
         """
@@ -46,34 +46,22 @@ class harmonicImplicit(ImplicitSurface):
         Args:
             x (jnp.ndarray): The point at which to compute the Harnack bound.
             f_val (jnp.ndarray): f(x) − level_set.
-            R (jnp.ndarray): The trust-region radius hint.
+            R (jnp.ndarray): The query reach.
         Returns:
             harnack_bound (jnp.ndarray): Radius of a ball around x free of the level set.
         """
         raise NotImplementedError("Harnack bound computation is implemented for specific harmonic functions.")
 
 
-    def empty_sphere(self, params: jnp.ndarray, x: jnp.ndarray, trust_region_size: jnp.ndarray, upper_lower_flag: Optional[jnp.ndarray]=None) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-        """Largest provably-empty sphere around `x` from the Harnack bound.
+    def empty_sphere(self, params, x, reach) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+        """Radius from the Harnack bound, which may exceed the reach."""
+        residual = self(params, x) - self.level_set
+        radius = self.harnack_bound(params, x, residual, reach)
+        return residual, radius, radius > reach
 
-        Returns (fn_val − level_set, radius, next_tr). The Harnack radius
-        does not depend on the trust region, so the next TR is the radius
-        itself; shrinking the TR would stall multi-step walks.
-        """
-        fn_val = self(params, x) - self.level_set
-        h_bound = self.harnack_bound(params, x, fn_val, trust_region_size * 0.5)
-        return fn_val, h_bound, h_bound
-
-    def ray_step(self, params: jnp.ndarray, ray_origin: jnp.ndarray,
-                 ray_direction: jnp.ndarray, trust_region_size: jnp.ndarray,
-                 upper_lower_flag: Optional[jnp.ndarray]=None) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-        """Sphere-trace step. Uses Harnack ball radius as safe forward step.
-        Returns (fn_val − level_set, t_step, in_tr_complement) where the third
-        return is True iff the step stayed within an empty sphere (no level-set
-        crossing inside it)."""
-        fn_val, radius, _next_tr = self.empty_sphere(params, ray_origin, trust_region_size, upper_lower_flag)
-        # The Harnack ball is provably empty by construction.
-        return fn_val, radius, jnp.asarray(True)
+    def ray_step(self, params, ray_origin, ray_direction, reach) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+        """Sphere tracing: the Harnack radius is safe in every direction."""
+        return self.empty_sphere(params, ray_origin, reach)
 
 
 class poissonSurface(harmonicImplicit):
@@ -133,7 +121,7 @@ class poissonSurface(harmonicImplicit):
         Args:
             x (jnp.ndarray): The point at which to compute the Harnack bound.
             f_val (jnp.ndarray): f(x) − level_set.
-            R (jnp.ndarray): Trust-region hint; unused because the Harnack ball
+            R (jnp.ndarray): Query reach, unused because the Harnack ball
                 is set by the singularity distance.
 
         Returns:

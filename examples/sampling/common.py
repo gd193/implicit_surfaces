@@ -52,7 +52,7 @@ def run(dim, preset, default_surface):
     def advance(params, position, direction, query, epsilon):
         return args.hit_advance
 
-    surface, params = check_surface(factory_value(args, "surface", default_surface), dim, "ray_step")
+    surface, params = check_surface(factory_value(args, "surface", default_surface), dim, "ray_step", "step_policy")
     if args.hit_advance is None and getattr(surface, "lipschitz_bound", None) is None:
         parser.error("supply --hit-advance for a surface without a Lipschitz bound")
     sampler = SurfaceSampler.from_surface(

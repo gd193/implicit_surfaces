@@ -120,7 +120,7 @@ def run_scene(args, parser, *, make_gradient=make_grid_gradient, name_suffix='sm
 
     extent = 1.5
     obstacle, obstacle_params = check_surface(
-        factory_value(args, "obstacle", lambda: torus(MAJOR, MINOR)), 3, "signed_value", "empty_sphere")
+        factory_value(args, "obstacle", lambda: torus(MAJOR, MINOR)), 3, "signed_value", "empty_sphere", "step_policy")
     surface = BoxWithoutObstacle(obstacle)
     params = {"obstacle": obstacle_params,
               "box": dict(min_corner=-jnp.ones(3)*extent, max_corner=jnp.ones(3)*extent)}

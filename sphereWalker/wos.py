@@ -17,13 +17,13 @@ from utils.validation import check_int
 class WoSIntegrator(WalkIntegrator[WalkerState]):
     """Walk on Spheres for -Lap u = f, u = g (scalar or vector g)."""
 
-    def _get_initial_state(self, init_position_batch, rng_keys, init_tr, buffer_size) -> WalkerState:
+    def _get_initial_state(self, init_position_batch, rng_keys, init_reach, buffer_size) -> WalkerState:
         dtype = init_position_batch.dtype
         return WalkerState(
             position=init_position_batch,
             nSteps=jnp.zeros((buffer_size,), dtype=jnp.int32),
             w=jnp.zeros((buffer_size,) + self._value_shape(dtype), dtype=dtype),
-            trust_region_size=jnp.full((buffer_size,), init_tr, dtype=dtype),
+            reach=jnp.full((buffer_size,), init_reach, dtype=dtype),
             rng_key=rng_keys,
             done_flag=jnp.zeros((buffer_size,), dtype=bool),
             status=jnp.zeros((buffer_size,), dtype=jnp.int32),
@@ -79,14 +79,14 @@ class DifferentialWoSIntegrator(WoSIntegrator):
         # of such walkers, not the buffer size.
         self.transition_bucket_size = check_int('transition_bucket_size', transition_bucket_size)
 
-    def _get_initial_state(self, init_position_batch, rng_keys, init_tr, buffer_size):
+    def _get_initial_state(self, init_position_batch, rng_keys, init_reach, buffer_size):
         dtype = init_position_batch.dtype
         return DifferentialWalkerState(
             position=init_position_batch,
             boundary_hit_position=jnp.zeros((buffer_size, self.dim), dtype=dtype),
             nSteps=jnp.zeros((buffer_size,), dtype=jnp.int32),
             w=jnp.zeros((buffer_size,), dtype=dtype),
-            trust_region_size=jnp.full((buffer_size,), init_tr, dtype=dtype),
+            reach=jnp.full((buffer_size,), init_reach, dtype=dtype),
             rng_key=rng_keys,
             done_flag=jnp.zeros((buffer_size,), dtype=bool),
             status=jnp.zeros((buffer_size,), dtype=jnp.int32),
@@ -98,7 +98,7 @@ class DifferentialWoSIntegrator(WoSIntegrator):
         """Phase 0 walks to the boundary; only phase 1 accumulates sources."""
         return self._wos_step_plan(params, state, query, accumulate_source=state.phase == 1)
 
-    def _transition_walker(self, params, state: DifferentialWalkerState, init_trust_region_size,
+    def _transition_walker(self, params, state: DifferentialWalkerState, init_reach,
                            active=True) -> DifferentialWalkerState:
         """Offset the position inward and switch to phase 1."""
         dtype = state.position.dtype
@@ -106,12 +106,12 @@ class DifferentialWoSIntegrator(WoSIntegrator):
         norm = jnp.linalg.norm(normal)
         normal_valid = jnp.isfinite(norm) & (norm > 0)
         normal = normal / jnp.where(normal_valid, norm, 1.)
-        initial_tr = jnp.asarray(init_trust_region_size, dtype=dtype)
+        initial_reach = jnp.asarray(init_reach, dtype=dtype)
         active = jnp.asarray(active)
 
         def candidate_valid(trial_length):
             candidate = state.position - trial_length * normal
-            residual, radius, next_tr = self.empty_sphere(params, candidate, initial_tr)
+            residual, radius, next_reach = self.empty_sphere(params, candidate, initial_reach)
             # F < 0 is the interior convention. Radius is a geometric lower
             # distance bound: radius > eps proves clearance, a small radius
             # is only inconclusive. Also exclude immediate raw-residual hits
@@ -119,7 +119,7 @@ class DifferentialWoSIntegrator(WoSIntegrator):
             valid = (normal_valid & (trial_length > self.eps)
                      & jnp.all(jnp.isfinite(candidate)) & jnp.isfinite(residual)
                      & (residual < -self.eps) & jnp.isfinite(radius)
-                     & (radius > self.eps) & jnp.isfinite(next_tr) & (next_tr > 0))
+                     & (radius > self.eps) & jnp.isfinite(next_reach) & (next_reach > 0))
             if self.offset_segment_fn is not None:
                 valid &= self.offset_segment_fn(params, state.position, candidate)
             return valid, candidate
@@ -143,12 +143,12 @@ class DifferentialWoSIntegrator(WoSIntegrator):
             boundary_hit_position=state.position,
             offset_length=length,
             # Recompute the safe radius at the offset in the next walk step.
-            trust_region_size=initial_tr,
+            reach=initial_reach,
             status=jnp.asarray(jnp.where(accepted, WT.ACTIVE, WT.INVALID), dtype=state.status.dtype),
             done_flag=~accepted,
             phase=jnp.asarray(jnp.where(accepted, 1, state.phase), dtype=state.phase.dtype))
 
-    def _transition_state_phases(self, params, states, init_trust_region_size):
+    def _transition_state_phases(self, params, states, init_reach):
         """Offset walkers that just hit the boundary in phase 0."""
         needs = (states.status == WT.BOUNDARY_HIT) & (states.phase == 0)
         transition = jax.vmap(self._transition_walker, in_axes=(None, 0, None, 0))
@@ -157,7 +157,7 @@ class DifferentialWoSIntegrator(WoSIntegrator):
             # Selected lanes are disjoint, so gather from the input states; the
             # tail repeats a real boundary hit, never a zero-filled walker.
             picked = jax.tree.map(lambda a: a[safe_idx], states)
-            moved = transition(params, picked, init_trust_region_size, active)
+            moved = transition(params, picked, init_reach, active)
             return jax.tree.map(lambda a, b: a.at[idx].set(b, mode='drop'), current, moved)
 
         return run_chunked(needs, self.transition_bucket_size, body, states)

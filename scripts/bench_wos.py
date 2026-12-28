@@ -29,6 +29,7 @@ from scripts.gpu_memory import gpu_memory_bytes
 # Surface module imports also set jax_default_matmul_precision='highest'.
 from surfaces.implicit.jnp_bounded import jnpboundedImplicit
 from sphereWalker import WoSIntegrator
+from surfaces.queries import EmptySphereQuery
 from utils.rejection_sampling import sample_points_batched
 
 print(f"JAX: {[d.platform for d in jax.devices()]}", flush=True)
@@ -56,7 +57,7 @@ p.add_argument("--n_walkers", type=int, default=1024)
 p.add_argument("--n_walkers_high", type=int, default=4096)
 p.add_argument("--max_steps", type=int, default=256)
 p.add_argument("--eps", type=float, default=1e-3)
-p.add_argument("--init_tr", type=float, default=0.1)
+p.add_argument("--init_reach", type=float, default=0.05)
 p.add_argument("--isolevel", type=float, default=0.0)
 p.add_argument("--boundary_fn", default="norm_sq", choices=["norm_sq", "one"])
 p.add_argument("--bbox_half", type=float, default=0.2,
@@ -132,7 +133,7 @@ def source_fn(x): return jnp.asarray(0.0)
 # ----------------------------------------------------------------------------
 def run_method(label, surface):
     integrator = WoSIntegrator(
-        empty_sphere_fn=surface.empty_sphere,
+        empty_sphere=EmptySphereQuery.from_surface(surface),
         boundary_condition_fn=boundary_fn,
         source_term_fn=source_fn,
         dim=3,
@@ -145,7 +146,7 @@ def run_method(label, surface):
             params=None,
             initial_position_batch=test_points,
             rng_key=key,
-            init_trust_region_size=args.init_tr,
+            init_reach=args.init_reach,
             n_samples=n_walkers,
             steps_between_refill=args.steps_between_refill,
             max_active_states=args.max_active_states,
@@ -164,7 +165,7 @@ def run_method(label, surface):
         params=None,
         initial_position_batch=test_points,
         rng_key=pre_warm_key,
-        init_trust_region_size=args.init_tr,
+        init_reach=args.init_reach,
         n_samples=args.n_walkers,
         steps_between_refill=args.steps_between_refill,
         max_active_states=args.max_active_states,
@@ -174,7 +175,7 @@ def run_method(label, surface):
         params=None,
         initial_position_batch=test_points,
         rng_key=jr.fold_in(base_key, 10001),
-        init_trust_region_size=args.init_tr,
+        init_reach=args.init_reach,
         n_samples=args.n_walkers_high,
         steps_between_refill=args.steps_between_refill,
         max_active_states=args.max_active_states,
@@ -257,7 +258,7 @@ def run_method(label, surface):
                 "n_walkers": int(args.n_walkers),
                 "n_walkers_high": int(args.n_walkers_high),
                 "max_steps": int(args.max_steps),
-                "init_tr": float(args.init_tr),
+                "init_reach": float(args.init_reach),
                 "eps": float(args.eps),
                 "boundary_fn": args.boundary_fn,
                 "n_compactions": int(args.n_compactions),
@@ -275,6 +276,6 @@ surface = jnpboundedImplicit(
     autobounds_max_degree=2, fn=field, level_set=args.isolevel, dim=3,
     interval_representation="endpoints",
 )
-label = f"autobound deg-2 ({surface.implementation})"
+label = "autobound deg-2"
 print(f"\n[{label}]", flush=True)
 run_method(label, surface)

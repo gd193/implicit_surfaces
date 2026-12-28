@@ -62,7 +62,7 @@ def main(argv=None):
         elif not args.obstacle:
             scene = analytic_gallery_jet(shape)
         else:
-            obstacle = check_surface(factory_value(args, "obstacle"), 2, "signed_value", "empty_sphere")
+            obstacle = check_surface(factory_value(args, "obstacle"), 2, "signed_value", "empty_sphere", "step_policy")
             scene = channel_jet(obstacle, f"gallery_{name}_1024x512_800f_upstream", args.obstacle or shape)
             scene.update(nx=1024, ny=512, steps=800, dt=.025, n_walks=48)
     except (ValueError, TypeError, ImportError, AttributeError) as exc:

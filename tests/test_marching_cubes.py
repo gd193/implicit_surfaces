@@ -100,7 +100,7 @@ def test_mixed_depth_stitches_shared_edges(factory):
 def test_autobound_plane_accepted_at_root(factory):
     pytest.importorskip("jnp_bounds")
     from surfaces.implicit.jnp_bounded import jnpboundedImplicit
-    surface = jnpboundedImplicit(autobounds_max_degree=2, use_warp=False,
+    surface = jnpboundedImplicit(autobounds_max_degree=2,
                                  fn=lambda p, x: x[2] + p, level_set=.25, dim=3,
                                  interval_representation="endpoints")
     mesh, unresolved = factory(surface, BOUNDS, tolerance=.01, max_depth=0)(jnp.float32(.125))

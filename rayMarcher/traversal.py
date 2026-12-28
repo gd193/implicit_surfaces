@@ -29,7 +29,7 @@ class RayMarcher:
 
     Query results contain residuals; this class has no level-set parameter.
     max_steps counts query evaluations (including the accepted hit/exit).
-    An undecided zero step may refine the TR but is not implicitly a hit.
+    An undecided zero step may shrink the reach but is not implicitly a hit.
     """
     def __init__(self, query: RayQuery, *, max_steps: int = 128,
                  max_distance: float = 20., epsilon: float = 1e-4,
@@ -55,25 +55,25 @@ class RayMarcher:
 
     @classmethod
     def from_surface(cls, surface, *, termination=level_set_termination_criterion,
-                     update_tr=None, **kwargs):
+                     step_policy=None, **kwargs):
         if 'scene_bounds' not in kwargs and getattr(surface, 'dim', 3) == 2:
             kwargs['scene_bounds'] = ((-2., -2.), (2., 2.))
-        options = {} if update_tr is None else {'update_tr': update_tr}
-        query = RayQuery.from_surface(surface, needs_grad=getattr(termination, 'needs_grad', False), **options)
+        query = RayQuery.from_surface(surface, policy=step_policy,
+                                      needs_grad=getattr(termination, 'needs_grad', False))
         return cls(query, termination=termination, **kwargs)
 
     def step(self, params: Any, state: RayMarchState) -> RayMarchState:
         position = state.ray_origin + state.t * state.ray_direction
-        query = self.query(params, position, state.ray_direction, state.trust_region_size)
+        query = self.query(params, position, state.ray_direction, state.reach)
         options = {'grad_norm': jnp.linalg.norm(query.gradient)} if getattr(self.termination, 'needs_grad', False) else {}
-        hit = self.termination(query.distance, query.residual, state.trust_region_size,
+        hit = self.termination(query.distance, query.residual, state.reach,
                                0., self.epsilon, **options)
         valid = (jnp.isfinite(query.residual) & jnp.isfinite(query.distance)
                  & (query.distance >= 0))
-        # TR is only needed if this evaluation will advance/refine.
+        # The next reach is only needed if this evaluation will advance/refine.
         at_exit = state.t >= state.t_max
-        next_tr_valid = jnp.isfinite(query.next_trust_region) & (query.next_trust_region > 0)
-        valid = valid & (hit | at_exit | next_tr_valid)
+        next_reach_valid = jnp.isfinite(query.next_reach) & (query.next_reach > 0)
+        valid = valid & (hit | at_exit | next_reach_valid)
         niter = state.niter + 1
         status = jnp.where(~valid, Termination.INVALID,
                  jnp.where(hit, Termination.HIT,
@@ -83,17 +83,17 @@ class RayMarcher:
         updated = state._replace(
             niter=niter,
             t=jnp.where(done, state.t, jnp.minimum(state.t + query.distance, state.t_max)),
-            trust_region_size=jnp.where(done, state.trust_region_size, query.next_trust_region),
+            reach=jnp.where(done, state.reach, query.next_reach),
             done_flag=done, hit_flag=status == Termination.HIT, status=status,
         )
         return jax.tree.map(lambda old, new: jnp.where(state.done_flag, old, new), state, updated)
 
     def first_hit(self, params, ray_origins, ray_directions,
-                  init_trust_region_size=0.5, active_mask=None) -> RayMarchOutput:
+                  init_reach=0.25, active_mask=None) -> RayMarchOutput:
         if ray_origins.ndim != 2 or ray_directions.shape != ray_origins.shape:
             raise ValueError('ray origins/directions must have matching (N, dim) shapes')
-        if not math.isfinite(init_trust_region_size) or init_trust_region_size <= 0:
-            raise ValueError('initial trust region must be finite and positive')
+        if not math.isfinite(init_reach) or init_reach <= 0:
+            raise ValueError('initial reach must be finite and positive')
         if self.scene_bounds is not None and len(self.scene_bounds[0]) != ray_origins.shape[1]:
             raise ValueError('scene bounds must match ray dimension')
         dtype = jnp.result_type(ray_origins, ray_directions, jnp.float32)
@@ -106,14 +106,14 @@ class RayMarcher:
         output = RayMarchOutput(jnp.zeros(n, jnp.int32), jnp.zeros_like(ray_origins),
                                 jnp.zeros(n, bool), jnp.zeros(n, jnp.int32))
         _, output, _ = run_bounded_batch(
-            params, (ray_origins, ray_directions, requested, init_trust_region_size), output,
+            params, (ray_origins, ray_directions, requested, init_reach), output,
             initialize=self.initialize, step_batch=self.step_batch, finished_mask=finished_rays,
             write_finished=write_ray_results, mask_padding=mask_finished_padding,
             batch_size=n, max_active_states=self.max_active_states, n_compactions=self.n_compactions)
         return output
 
     def _initialize(self, inputs, indices, valid_slots):
-        all_origins, all_directions, requested, init_trust_region_size = inputs
+        all_origins, all_directions, requested, init_reach = inputs
         ray_origins, ray_directions = all_origins[indices], all_directions[indices]
         requested = requested[indices] & valid_slots
         n = indices.size
@@ -131,7 +131,7 @@ class RayMarcher:
         active = status == Termination.ACTIVE
         state = RayMarchState(
             jnp.zeros(n, jnp.int32), jnp.where(active, entry, 0.).astype(origins.dtype),
-            origins, directions, jnp.full(n, init_trust_region_size, dtype=origins.dtype),
+            origins, directions, jnp.full(n, init_reach, dtype=origins.dtype),
             ~active, jnp.zeros(n, bool), jnp.where(active, end, 0.).astype(origins.dtype), status,
         )
         return state

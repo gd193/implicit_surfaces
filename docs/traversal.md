@@ -37,12 +37,24 @@ remaining bounded state buffer and its original indices, alongside full outputs.
 
 ## Geometry contract
 
-`surfaces.queries.RayQuery` adapts a backend `ray_step` and a configured
-trust-region update function into a named `RayStep(residual, distance,
-next_trust_region, gradient)`. The optional gradient path is selected at
-construction, outside JIT. `EmptySphereQuery` returns named
-`EmptySphere(residual, radius, next_trust_region)` results without changing the
-backend's update policy.
+Surfaces answer one query at a time and know nothing about marching:
+
+| Layer | Owns |
+|---|---|
+| `jnp_bounds` | enclosures of a field, and queries on their coefficients |
+| Surface | `ray_step(params, x, direction, reach)` and `empty_sphere(params, x, reach)`, both returning `(residual, distance, clear)` |
+| Step policy | the next reach from `(reach, distance, clear)` |
+| Marcher or walker | position, hit test, stopping and random numbers |
+
+The reach is the world-space distance a query looks ahead. Each surface names its
+default rule as `step_policy`: `grow_shrink()` for Taylor bounds, which tighten
+as the reach shrinks, and `fixed_reach` for exact, Lipschitz and Harnack
+distances. `RayQuery` and `EmptySphereQuery` pair a query with a policy and return
+`RayStep(residual, distance, next_reach, gradient)` and
+`EmptySphere(residual, radius, next_reach)`. Pass `policy=` to their
+`from_surface`, or `step_policy=` to a marcher or sampler, to use another rule. A
+poor policy costs steps, never safety. The optional gradient path is selected at
+construction, outside JIT.
 
 - Residuals are **f(x) - level_set**. Consumers compare against zero.
 - Distances/radii are world-space, nonnegative, and apply on either side of the
@@ -50,14 +62,9 @@ backend's update policy.
 - Ray queries receive unit directions. RayMarcher normalizes incoming rays;
   SurfaceSampler's RayBuffer requires unit directions and stores world-space
   exit distances measured from its origins.
-- Zero distance may mean an undecided bound: refine the trust region, do not
+- Zero distance may mean an undecided bound: shrink the reach, do not
   force a positive step or automatically report a hit.
-- A `RayQuery` owns interpretation of the backend's third tuple item. Existing
-  backend implementations retain their tuple API. Algorithms see the next
-  trust region instead of interpreting that flag themselves. Without an explicit
-  update function, the adapter uses the backend's `update_ray_trust_region`
-  method when present, otherwise the existing shared update. SDF/Lipschitz and
-  other backends with a fixed trust region return it unchanged.
+- `clear` says that the bound held over the whole reach. Only the policy reads it.
 
 ## First hit and rendering
 
@@ -200,7 +207,7 @@ or invalid sample. To diagnose an incomplete run:
 from sphereWalker.types import WalkerTermination
 
 details = walker.integrate_batch(
-    params, positions, key, init_trust_region_size=0.5,
+    params, positions, key, init_reach=0.25,
     n_samples=128, return_details=True)
 sums = details.contribution_sum  # same array/PyTree structure as the estimate
 successes = details.successful_samples
@@ -216,8 +223,8 @@ samples, including failures. Increase the total `max_steps` budget and rerun
 when necessary; `steps_between_refill` is a scheduling interval, not a reason to
 accept unfinished walks. Completed state is frozen until reduction or phase
 transition. Differential phase one restarts adaptation with the caller's
-`init_trust_region_size` at the offset point. The geometry backend determines
-the safe sphere and next trust region; the walker does not override that policy. This change does not add resumable checkpoints for interrupted walks.
+`init_reach` at the offset point. The surface determines
+the safe sphere and the step policy the next reach. This change does not add resumable checkpoints for interrupted walks.
 
 WoS position buckets pad storage only: the queued task count is always
 `number_of_input_positions * n_samples`. Padding does not launch extra walks.

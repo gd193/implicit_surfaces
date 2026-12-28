@@ -31,6 +31,7 @@ from scipy.ndimage import map_coordinates as map_coordinates_np
 
 from examples.wos.common import load_volume, volume_path
 from sphereWalker import WoSGradientIntegrator
+from surfaces.queries import EmptySphereQuery
 from utils.sampling_primitives import sample_green_2ball
 from examples.fluids.d3.grid import sample_vector_grid
 from examples.fluids.d3.transport import make_transport, make_vortex_stretch
@@ -102,7 +103,7 @@ def run3d(name, surface, params, lo, hi, n, omega0, *, title, steps=300, dt=.02,
           rotate_camera=True, smoke=False, obstacle_metadata=(),
           n_compactions=4, compaction_mode='uniform', advection_method='bfecc', refill_rounds=4,
           frame_stride=1, render_cutaway=False, make_gradient=make_grid_gradient):
-    """surface: implicit with empty_sphere(params, x, tr) and signed_value, negative inside.
+    """surface: implicit with empty_sphere(params, x, reach), step_policy and signed_value, negative inside.
     omega0(points) -> (N, 3) initial vorticity, zeroed outside. levels: isosurfaces as fractions of the initial max.
     stretching: apply the paper's boundary-aware vortex-segment update.
     velocity_stride: solve u on every k-th grid point and interpolate
@@ -155,7 +156,7 @@ def run3d(name, surface, params, lo, hi, n, omega0, *, title, steps=300, dt=.02,
         sample_vec, transport = make_transport(points_j, grid_lo, spacing, dt, method=advection_method)
 
         def clearance(x):
-            residual, radius, _ = surface.empty_sphere(params, x, jnp.asarray(spacing.min(), x.dtype))
+            residual, radius, _ = surface.empty_sphere(params, x, jnp.asarray(.5 * spacing.min(), x.dtype))
             grid_distance = jnp.min(jnp.minimum(x - lo, hi - x))
             return jnp.where(residual < 0, jnp.minimum(radius, grid_distance), 0.)
 
@@ -173,7 +174,8 @@ def run3d(name, surface, params, lo, hi, n, omega0, *, title, steps=300, dt=.02,
             return jnp.stack((crossed.sum(), (crossed & occupied).sum(),
                               left_box.sum(), (left_box & occupied).sum()))
 
-        empty_sphere = lambda p, x, tr: surface.empty_sphere(p["surface"], x, tr)
+        empty_sphere = EmptySphereQuery(lambda p, x, reach: surface.empty_sphere(p["surface"], x, reach),
+                                        surface.step_policy)
         boundary = wall_psi if wall_psi is not None else (lambda x: jnp.zeros(3, x.dtype))
         integrate = make_gradient(empty_sphere, boundary, grid_lo, spacing, eps=eps, max_steps=max_steps,
                                   truncate=truncate, paired=paired, gradient_source_samples=gradient_source_samples,
@@ -205,7 +207,7 @@ def run3d(name, surface, params, lo, hi, n, omega0, *, title, steps=300, dt=.02,
         def speed_max(velocity):
             return jnp.linalg.norm(velocity, axis=-1).max()
 
-        options = dict(init_trust_region_size=1., n_samples=n_walks, steps_between_refill=min(16, max_steps + 1),
+        options = dict(init_reach=.5, n_samples=n_walks, steps_between_refill=min(16, max_steps + 1),
                        max_active_states=min(pts.shape[0] * n_walks, max_active_states), jit_buck_size=1024,
                        n_compactions=n_compactions, compaction_mode=compaction_mode, refill_rounds=refill_rounds)
         print(f"{name}: {n}^3 grid, {pts.shape[0]} velocity queries, {n_walks} walks/site, {steps} steps")
