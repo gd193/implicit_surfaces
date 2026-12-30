@@ -31,6 +31,7 @@ Each extractor uses the surface only through its queries. A missing query raises
 | Extractor | Surface queries | Result |
 | --- | --- | --- |
 | `make_marching_cubes` | `signed_value` | Uniform grid, no guarantee |
+| `make_hierarchical_marching_cubes` | plus `classify_box` | The same mesh, skipping boxes proven empty |
 | `make_certified_marching_cubes` | plus `classify_box`, `classify_subcubes` | Adaptive cells within `tolerance`, and unresolved boxes |
 | `make_certified_affine_marching_cubes` | plus `classify_affine_subcubes` | The same, with large cells cut at any angle |
 | `make_certified_dual_contouring` | as certified marching cubes, and gradients | Adaptive cells with fitted vertices, and unresolved boxes |
@@ -53,6 +54,19 @@ mesh = extract(jnp.float32(.6))
 
 This samples every grid point and returns a `TriMesh`. Features that fall
 between grid points are missed without notice.
+
+## Hierarchical marching cubes
+
+`make_hierarchical_marching_cubes(surface, bounds, depth=7)` returns the mesh of
+uniform marching cubes at resolution `2**depth` without sampling the whole grid.
+It follows Section 4.7 of Sharp and Jacobson, *Spelunking the Deep* (2022), as the
+baseline for the certified methods. A k-d tree halves one axis at a time, bounds
+each node on its own with `classify_box`, and drops nodes of strict sign. The last
+`dense_levels` halvings per axis are sampled densely.
+
+The bounds only save work. Like the uniform grid, the mesh carries no distance
+bound, and features inside a surviving cell can be missed. The paper bounds
+networks with affine arithmetic. Here the surface's own `classify_box` decides.
 
 ## Certified marching cubes
 

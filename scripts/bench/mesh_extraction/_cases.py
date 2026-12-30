@@ -8,7 +8,8 @@ import warp as wp
 import warp.geometry as geometry
 
 from surfaces.meshes import TriMesh
-from meshExtractor import AdaptiveMeshResult, make_certified_dual_contouring, make_certified_marching_cubes
+from meshExtractor import (AdaptiveMeshResult, make_certified_dual_contouring, make_certified_marching_cubes,
+                           make_hierarchical_marching_cubes)
 from surfaces.implicit.lipschitz import lipschitzImplicit
 from scripts.bench.mesh_extraction._field import _FieldEvaluator
 from scripts.bench.mesh_extraction._warp_mc import _extract_dense, _extract_sparse
@@ -16,7 +17,8 @@ from scripts.bench.mesh_extraction._warp_mc import _extract_dense, _extract_spar
 FIELDS = ("sphere", "torus", "neural", "gyroid")
 FIXED_MC_BACKENDS = ("warp-dense", "warp-sparse", "compact-dense")
 ADAPTIVE_BACKENDS = {"mc-adaptive": make_certified_marching_cubes, "dual-adaptive": make_certified_dual_contouring}
-BACKENDS = (*ADAPTIVE_BACKENDS, *FIXED_MC_BACKENDS)
+PIPELINE_BACKENDS = (*ADAPTIVE_BACKENDS, "mc-hierarchical")
+BACKENDS = (*PIPELINE_BACKENDS, *FIXED_MC_BACKENDS)
 LOWER, UPPER = (-1., -1., -1.), (1., 1., 1.)
 
 
@@ -67,12 +69,17 @@ def fixture(name, level=0.):
 def make_runner(backend, scene, cells, phase, batch_size):
     """Prepare resident inputs and return the measured operation."""
     details = {"input": "implicit_function", "field_evaluation_in_timed_region": True}
-    if backend in ADAPTIVE_BACKENDS:
+    if backend in PIPELINE_BACKENDS:
         if phase != "pipeline":
             raise ValueError(f"{backend} supports pipeline timing only")
         depth = (cells - 1).bit_length()
-        tolerance = np.nextafter(2. * np.sqrt(3.) / cells, np.inf)
         surface = lipschitzImplicit(scene.lipschitz, fn=scene, level_set=scene.level, dim=3)
+        if backend == "mc-hierarchical":
+            if cells != 1 << depth:
+                raise ValueError("mc-hierarchical requires a power-of-two cell resolution")
+            details.update(depth=depth)
+            return partial(make_hierarchical_marching_cubes(surface, (LOWER, UPPER), depth=depth), scene.params), details
+        tolerance = np.nextafter(2. * np.sqrt(3.) / cells, np.inf)
         extract = ADAPTIVE_BACKENDS[backend](surface, (LOWER, UPPER), tolerance=tolerance, max_depth=depth)
         details.update(max_depth=depth, tolerance=tolerance,
                        gradient_evaluation_in_timed_region=backend == "dual-adaptive")

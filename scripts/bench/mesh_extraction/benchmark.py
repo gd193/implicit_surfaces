@@ -158,7 +158,7 @@ def source_digest():
 
 
 def main():
-    from ._cases import ADAPTIVE_BACKENDS, BACKENDS, FIELDS, FIXED_MC_BACKENDS
+    from ._cases import BACKENDS, FIELDS, FIXED_MC_BACKENDS, PIPELINE_BACKENDS
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", nargs="+", choices=BACKENDS, default=list(FIXED_MC_BACKENDS))
@@ -175,8 +175,8 @@ def main():
     args = parser.parse_args()
     if min(*args.resolutions, args.batch_size, args.repeats) < 1 or args.warmup < 1:
         parser.error("resolutions, batch size, repeats and warmup must be positive")
-    if "extraction" in args.phase and any(b in ADAPTIVE_BACKENDS for b in args.backend):
-        parser.error("adaptive backends support pipeline timing only")
+    if "extraction" in args.phase and any(b in PIPELINE_BACKENDS for b in args.backend):
+        parser.error("hierarchical and adaptive backends support pipeline timing only")
     args.output = args.output.resolve()
     if args.worker:
         worker(args)

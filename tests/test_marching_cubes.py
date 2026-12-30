@@ -6,7 +6,8 @@ import pytest
 
 from surfaces.meshes import TriMesh
 from meshExtractor import (make_certified_affine_marching_cubes, make_certified_dual_contouring,
-                           make_certified_marching_cubes, make_marching_cubes)
+                           make_certified_marching_cubes, make_hierarchical_marching_cubes,
+                           make_marching_cubes)
 from surfaces.implicit.lipschitz import lipschitzImplicit
 
 BOUNDS = ((-1., -1., -1.), (1., 1., 1.))
@@ -59,12 +60,38 @@ def test_methods_require_only_their_own_surface_queries():
     assert np.all(np.sum(np.cross(b - a, c - a) * a, axis=1) > 0)
     assert np.max(np.abs(np.linalg.norm(vertices - [.03, -.02, .01], axis=1) - .6)) < .02
     assert not len(extract(jnp.float32(5.)).elements)
+    with pytest.raises(NotImplementedError, match="PointOnly does not implement classify_box"):
+        make_hierarchical_marching_cubes(PointOnly(), BOUNDS, depth=4)
     for factory in (make_certified_marching_cubes, make_certified_dual_contouring):
         with pytest.raises(NotImplementedError, match="PointOnly does not implement classify_box"):
             factory(PointOnly(), BOUNDS, tolerance=.1)
     lipschitz = lipschitzImplicit(1., fn=lambda radius, p: jnp.linalg.norm(p) - radius, level_set=0., dim=3)
     with pytest.raises(NotImplementedError, match="lipschitzImplicit does not implement classify_affine_subcubes"):
         make_certified_affine_marching_cubes(lipschitz, BOUNDS, tolerance=.1)
+
+
+@pytest.mark.parametrize("dense_levels", [0, 2, 4])
+def test_hierarchical_mesh_equals_the_uniform_mesh(dense_levels):
+    boxes = []
+
+    class Counted(BentGraph):
+        def classify_box(self, params, lo, hi):
+            jax.debug.callback(lambda size: boxes.append(float(size)), jnp.max(hi - lo))
+            return super().classify_box(params, lo, hi)
+
+    # An off-center box with unequal sides and a surface through its boundary.
+    bounds = ((-1., -.7, -.9), (1., .8, 1.1))
+    uniform = make_marching_cubes(BentGraph(), bounds, resolution=16)(None)
+    mesh = make_hierarchical_marching_cubes(Counted(), bounds, depth=4, dense_levels=dense_levels)(None)
+    assert len(mesh.elements)
+    np.testing.assert_array_equal(mesh.vertices, uniform.vertices)
+    np.testing.assert_array_equal(mesh.elements, uniform.elements)
+    jax.effects_barrier()
+    assert min(boxes) == pytest.approx(2. / 2**(4 - dense_levels))
+
+    sphere = lipschitzImplicit(1., fn=lambda radius, p: jnp.linalg.norm(p) - radius, level_set=0., dim=3)
+    empty = make_hierarchical_marching_cubes(sphere, BOUNDS, depth=4, dense_levels=dense_levels)(jnp.float32(5.))
+    assert empty.vertices.shape == empty.elements.shape == (0, 3)
 
 
 def test_level_set_and_dynamic_parameters_closed_sphere():

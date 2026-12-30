@@ -1,4 +1,4 @@
-"""Marching cubes on a uniform grid, and with certified adaptive cells."""
+"""Marching cubes on uniform and hierarchical grids, and with certified adaptive cells."""
 from functools import partial
 from operator import index
 
@@ -6,8 +6,8 @@ import jax
 import numpy as np
 
 from meshExtractor._adaptive import _require_queries, make_adaptive_extractor
-from meshExtractor._contours import (_CORNERS, Leaf, _batched, _lattice, _leaf_contours, _point_sampler,
-                                     _shared_device)
+from meshExtractor._contours import (_CORNERS, Leaf, _batched, _corners, _lattice, _leaf_contours,
+                                     _point_sampler, _shared_device)
 from surfaces.meshes import TriMesh
 
 
@@ -101,6 +101,34 @@ def _mesh_leaves(leaves, positions, links_by_leaf, world):
             inverse.reshape(-1, 3).astype(np.int32), collapsed)
 
 
+def _mesh_blocks(params, sample, world, origins, width):
+    """Marching cubes on every unit cell of cubic lattice blocks."""
+    offsets = np.indices((width + 1,) * 3).reshape(3, -1).T
+    # Blocks share boundary points. Evaluate each once so that they agree on its sign.
+    stride = origins.max(initial=0) + width + 1
+    nodes = (origins[:, None] + offsets).reshape(-1, 3)
+    _, first, inverse = np.unique(nodes @ [stride**2, stride, 1], return_index=True, return_inverse=True)
+    grid = sample(params, world(nodes[first]))[inverse].reshape(len(origins), *(width + 1,) * 3)
+    corners = np.stack([grid[(slice(None), *(slice(k, width + k) for k in corner))] for corner in _CORNERS], axis=-1)
+    crossing = np.argwhere((corners.min(axis=-1) < 0) & (corners.max(axis=-1) >= 0))
+    cells = origins[crossing[:, 0]] + crossing[:, 1:]
+    order = np.lexsort(cells.T[::-1])
+    cells, corners = cells[order], corners[tuple(crossing[order].T)]
+    values = dict(zip(map(tuple, _corners(cells, 1).reshape(-1, 3)), corners.reshape(-1), strict=True))
+    leaves = [Leaf(tuple(cell), 1, None, False) for cell in cells]
+    positions, contours = _leaf_contours(leaves, 1, world, lambda points: [values[p] for p in map(tuple, points)],
+                                         params, _sample_edges)
+    vertices, faces, _ = _mesh_leaves(leaves, positions, contours, world)
+    return TriMesh(*jax.device_put((vertices, faces), _shared_device(params)))
+
+
+def _uniform_lattice(bounds, resolution):
+    world = _lattice(bounds, resolution)[2]
+    if np.any(np.diff(world(np.arange(resolution + 1)[:, None]), axis=0) <= 0):
+        raise ValueError("resolution exceeds float32 coordinate precision for these bounds")
+    return world
+
+
 def make_marching_cubes(surface, bounds, *, resolution):
     """Build an eager extract(params) on a uniform grid over a 3D box.
 
@@ -112,22 +140,43 @@ def make_marching_cubes(surface, bounds, *, resolution):
     resolution = index(resolution)
     if resolution < 1:
         raise ValueError("resolution must be positive")
-    world = _lattice(bounds, resolution)[2]
-    if np.any(np.diff(world(np.arange(resolution + 1)[:, None]), axis=0) <= 0):
-        raise ValueError("resolution exceeds float32 coordinate precision for these bounds")
+    world = _uniform_lattice(bounds, resolution)
     sample = _point_sampler(surface, size=1 << 16)
 
     def extract(params):
-        device = _shared_device(params)
-        nodes = np.indices((resolution + 1,) * 3).reshape(3, -1).T
-        grid = sample(params, world(nodes)).reshape((resolution + 1,) * 3)
-        count = sum((grid < 0)[tuple(slice(k, resolution + k) for k in corner)].astype(np.int8)
-                    for corner in _CORNERS)
-        leaves = [Leaf(tuple(cell), 1, None, False) for cell in np.argwhere((count > 0) & (count < 8))]
-        positions, contours = _leaf_contours(leaves, 1, world, lambda p: grid[tuple(p.reshape(-1, 3).astype(int).T)],
-                                             params, _sample_edges)
-        vertices, faces, _ = _mesh_leaves(leaves, positions, contours, world)
-        return TriMesh(*jax.device_put((vertices, faces), device))
+        return _mesh_blocks(params, sample, world, np.zeros((1, 3), int), resolution)
+
+    return extract
+
+
+def make_hierarchical_marching_cubes(surface, bounds, *, depth, dense_levels=3):
+    """Uniform marching cubes that skips boxes proven free of the surface.
+
+    Hierarchical mesh extraction of Sharp and Jacobson, "Spelunking the Deep"
+    (2022), Section 4.7. Returns the TriMesh of make_marching_cubes with
+    resolution 2**depth. A k-d tree bounds each node on its own and the last
+    dense_levels halvings per axis are sampled densely. The surface must
+    implement signed_value and classify_box, whose bounds decide the cost.
+    """
+    _require_queries(surface, "signed_value", "classify_box")
+    depth, dense_levels = index(depth), index(dense_levels)
+    if not 0 <= dense_levels <= depth <= 20:
+        raise ValueError("need 0 <= dense_levels <= depth <= 20")
+    world = _uniform_lattice(bounds, 1 << depth)
+    sample = _point_sampler(surface, size=1 << 16)
+    classify = _batched(lambda params, lo, hi: surface.classify_box(params, lo, hi), 2, size=1 << 14)
+
+    def extract(params):
+        origins, widths = np.zeros((1, 3), int), np.full(3, 1 << depth)
+        for level in range(3 * (depth - dense_levels) + 1):
+            if level:
+                axis = (level - 1) % 3
+                widths[axis] //= 2
+                origins = np.concatenate((origins, origins + widths * (np.arange(3) == axis)))
+            origins = origins[classify(params, world(origins), world(origins + widths)) == 0]
+            if not len(origins):
+                break
+        return _mesh_blocks(params, sample, world, origins, 1 << dense_levels)
 
     return extract
 

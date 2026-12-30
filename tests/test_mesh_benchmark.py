@@ -66,6 +66,15 @@ def test_adaptive_mc_pipeline_uses_requested_level_and_resolution():
         make_runner("mc-adaptive", scene, cells, "extraction", 1024)
 
 
+def test_hierarchical_mc_pipeline_requires_a_power_of_two():
+    scene = fixture("sphere", .2)
+    run, details = make_runner("mc-hierarchical", scene, 16, "pipeline", 1024)
+    assert details["depth"] == 4
+    assert validate_mesh(*host_mesh(run()), scene, 16)["triangles"] > 0
+    with pytest.raises(ValueError, match="power-of-two"):
+        make_runner("mc-hierarchical", scene, 12, "pipeline", 1024)
+
+
 def test_trace_excludes_host_gaps_and_accounts_for_copies(tmp_path):
     events = [{"ph": "M", "pid": 1, "name": "process_name", "args": {"name": "/device:GPU:0"}},
               {"ph": "X", "pid": 2, "name": "mc_sample", "ts": 100, "dur": 1000},

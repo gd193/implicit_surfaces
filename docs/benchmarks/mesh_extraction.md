@@ -35,6 +35,7 @@ them. Failed cases or source changes fail the run. Output directories must be ne
 | `warp-dense` | Bounded JAX sampling + stock Warp MC | Resident scalar grid + stock Warp MC |
 | `compact-dense` | Same sampler + compact MC | Resident scalar grid + compact MC |
 | `warp-sparse` | Warp Lipschitz octree + JAX sampling + sparse MC | Resident cells/corner values + sparse MC |
+| `mc-hierarchical` | k-d tree of box bounds, then dense blocks (Sharp and Jacobson 2022), with Lipschitz bounds | Pipeline only |
 | `mc-adaptive` | Certified adaptive octree and marching-cubes triangulation | Pipeline only |
 | `dual-adaptive` | Certified adaptive octree and Hermite triangulation | Pipeline only |
 

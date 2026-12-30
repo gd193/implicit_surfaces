@@ -2,7 +2,7 @@
 from meshExtractor.dual import make_certified_dual_contouring
 from meshExtractor.mesh_io import write_obj
 from meshExtractor.marching_cubes import (make_certified_affine_marching_cubes, make_certified_marching_cubes,
-                                          make_marching_cubes)
+                                          make_hierarchical_marching_cubes, make_marching_cubes)
 from meshExtractor.results import AdaptiveMeshResult
 
 __all__ = [
@@ -10,6 +10,7 @@ __all__ = [
     "make_certified_affine_marching_cubes",
     "make_certified_dual_contouring",
     "make_certified_marching_cubes",
+    "make_hierarchical_marching_cubes",
     "make_marching_cubes",
     "write_obj",
 ]

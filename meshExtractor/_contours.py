@@ -169,6 +169,8 @@ def _point_sampler(surface, size=256):
     evaluate = _batched(lambda params, p: surface.signed_value(params, p), 1, size)
 
     def sample(params, points):
+        if not len(points):
+            return np.empty(0)
         result = evaluate(params, points)
         if result.shape != (len(points),) or not np.isfinite(result).all():
             raise ValueError("signed_value must return a finite scalar at each point")
