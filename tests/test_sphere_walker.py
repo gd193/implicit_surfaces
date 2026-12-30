@@ -451,6 +451,16 @@ def _wost_solve(integrator, params, neumann, key, n_samples):
         steps_between_refill=16, max_active_states=4096, jit_buck_size=2)
 
 
+def test_wost_rejects_missing_neumann_queries_at_construction():
+    class NoStarQueries:
+        dim = 2
+
+    inner, _ = _unit_disk()
+    with pytest.raises(NotImplementedError, match="NoStarQueries does not implement star_radius"):
+        WoStIntegrator(EmptySphereQuery.from_surface(inner), jnp.zeros_like, None, 2,
+                       neumann_surface=NoStarQueries())
+
+
 def test_wost_annulus_value_and_gradient_match_mixed_boundary_solution():
     value, gradient, params, neumann = _annulus_solvers(lambda x: jnp.ones((), x.dtype))
     radii = np.linalg.norm(_ANNULUS_POINTS, axis=-1)

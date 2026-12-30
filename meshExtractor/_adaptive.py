@@ -1,15 +1,25 @@
 """Certified octree refinement shared by marching cubes and dual contouring."""
 from collections import defaultdict
 from operator import index
+from typing import NamedTuple
 
 import jax
 import numpy as np
 
-from meshExtractor._contours import (_CORNERS, Leaf, _batched, _corners, _lattice, _leaf_contours,
-                                     _point_sampler, _shared_device)
+from meshExtractor._contours import (
+    _CORNERS,
+    Leaf,
+    _batched,
+    _corners,
+    _lattice,
+    _leaf_contours,
+    _point_sampler,
+    _shared_device,
+)
+from meshExtractor._verification import inconclusive_boxes
 from meshExtractor.results import AdaptiveMeshResult
-from surfaces.implicit.base import ImplicitSurface
 from surfaces.meshes import TriMesh
+from surfaces.queries import require_queries
 
 
 def _certify_slabs(params, classify, lo, hi, samples, tolerance, accept):
@@ -53,22 +63,28 @@ def _certify_slabs(params, classify, lo, hi, samples, tolerance, accept):
     return slabs
 
 
-def _require_queries(surface, *names):
-    """Fail before extraction if the surface does not implement a query."""
-    for name in names:
-        if getattr(type(surface), name, None) in (None, ImplicitSurface.classify_affine_subcubes):
-            raise NotImplementedError(f"{type(surface).__name__} does not implement {name}")
+class Assembly(NamedTuple):
+    vertices: np.ndarray
+    faces: np.ndarray
+    rejected: list
+    cell_vertices: np.ndarray | None  # fitted vertex per leaf after welding, for mesh checks
+
+
+def certify_cells(params, classify, lo, hi, samples, crossing, tolerance):
+    """Keep only crossing cells already certified by size or a slab."""
+    accept = crossing & (np.linalg.norm(hi.astype(float) - lo, axis=1) <= tolerance)
+    slabs = _certify_slabs(params, classify, lo, hi, samples, tolerance, accept)
+    return accept, slabs, np.zeros_like(accept)
 
 
 def make_adaptive_extractor(surface, bounds, tolerance, max_depth, sample_edges, mesh_leaves,
-                            certify_cuts=None):
-    """Refine an octree until its leaves are certified, then mesh their contours.
+                            *, select_cells=certify_cells, certify_cuts=None, verify_mesh=None):
+    """Select leaves, check shared contours, assemble, then check the finished mesh.
 
-    Boxes and slabs certify a leaf on its own. `certify_cuts` instead judges the
-    final contour, which depends on the neighbors' face subdivisions, and returns
-    the indices of rejected leaves.
+    A rejection at any stage removes that leaf and rebuilds the face partition.
+    Only cells with remaining depth can be replaced by children.
     """
-    _require_queries(surface, "signed_value", "classify_box", "classify_subcubes")
+    require_queries(surface, "signed_value", "classify_box", "classify_subcubes")
     max_depth = index(max_depth)
     if not 0 <= max_depth <= 24 or not np.isfinite(tolerance) or tolerance <= 0:
         raise ValueError("max_depth must be 0..24 and tolerance finite and positive")
@@ -107,40 +123,42 @@ def make_adaptive_extractor(surface, bounds, tolerance, max_depth, sample_edges,
                     raise ValueError("max_depth exceeds float32 coordinate precision for these bounds")
                 samples = values(_corners(origins, width).reshape(-1, 3)).reshape(-1, 8)
                 crossing = (samples.min(axis=1) < 0) & (samples.max(axis=1) >= 0)
-                accept = crossing & (np.linalg.norm(hi.astype(float) - lo, axis=1) <= tolerance)
-                slabs = _certify_slabs(params, classify, lo, hi, samples, tolerance, accept)
-                provisional = crossing & ~accept & (certify_cuts is not None)
-                accept |= provisional
+                accept, slabs, provisional = select_cells(params, classify, lo, hi, samples, crossing, tolerance)
                 leaves.extend(Leaf(tuple(origins[i]), width, slabs.get(i), bool(provisional[i]))
                               for i in np.flatnonzero(accept))
-                pending = origins[~accept]
                 if width == 1:
-                    if len(pending):
-                        # A cell's own enclosure can exclude what its parent's could not.
-                        a, b = lo[~accept], hi[~accept]
-                        pending = pending[classify(params, a, b, a[:, None], b[:, None])[:, 0] == 0]
-                    unresolved.extend((p, width) for p in pending)
+                    # A sign change already proves a zero by continuity.
+                    unresolved.extend((p, width) for p in origins[crossing & ~accept])
+                    same_sign = ~crossing & ~accept
+                    if same_sign.any():
+                        pending = origins[same_sign]
+                        ids = inconclusive_boxes(params, classify, lo[same_sign], hi[same_sign])
+                        unresolved.extend((pending[i], width) for i in ids)
                     break
-                origins = children_to_visit(pending, width)
+                origins = children_to_visit(origins[~accept], width)
                 width //= 2
 
         if int(classify_root(params, lower, upper)) == 0:
             visit(np.zeros((1, 3), np.int32), root_width)
 
+        previous = None
         while True:
-            positions, contours = _leaf_contours(leaves, root_width, world, values, params, sample_edges)
+            crossings, contours, previous = _leaf_contours(
+                leaves, root_width, world, values, params, sample_edges, previous)
+            rejected = set()
             if certify_cuts is not None:
-                for i in certify_cuts(params, leaves, positions, contours, world, tolerance):
-                    contours[i] = {}
-            vertices, faces, collapsed = mesh_leaves(leaves, positions, contours, world)
-            refine = {(p, w) for p, w in collapsed if w > 1}
-            if not refine:
-                unresolved.extend(collapsed)
-                break
-            # Contours can fail their certificate, and exact corner contacts can
-            # collapse after shared vertices are welded. Revisit just those cells,
-            # then rebuild the affected face partition.
-            leaves = [leaf for leaf in leaves if leaf.cell not in refine]
+                failed = certify_cuts(params, leaves, crossings, contours, world, tolerance)
+                rejected.update(leaves[i].cell for i in failed)
+            if not rejected:
+                mesh = mesh_leaves(leaves, crossings, contours, world)
+                rejected.update(mesh.rejected)
+                if verify_mesh is not None and leaves and not rejected:
+                    rejected.update(verify_mesh(params, classify, world, leaves, mesh))
+                if not rejected:
+                    break
+            refine = {cell for cell in rejected if cell[1] > 1}
+            unresolved.extend(sorted(rejected - refine))
+            leaves = [leaf for leaf in leaves if leaf.cell not in rejected]
             by_width = defaultdict(list)
             for p, w in sorted(refine):
                 by_width[w].append(p)
@@ -149,7 +167,7 @@ def make_adaptive_extractor(surface, bounds, tolerance, max_depth, sample_edges,
 
         boxes = np.asarray([[world(p), world(np.asarray(p) + w)] for p, w in unresolved],
                            np.float32).reshape(-1, 2, 3)
-        vertices, faces, boxes = jax.device_put((vertices, faces, boxes), device)
+        vertices, faces, boxes = jax.device_put((mesh.vertices, mesh.faces, boxes), device)
         return AdaptiveMeshResult(TriMesh(vertices, faces), boxes)
 
     return extract

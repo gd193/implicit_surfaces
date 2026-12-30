@@ -5,15 +5,21 @@ from operator import index
 import jax
 import numpy as np
 
-from meshExtractor._adaptive import _require_queries, make_adaptive_extractor
+from meshExtractor._adaptive import Assembly, certify_cells, make_adaptive_extractor
 from meshExtractor._contours import (_CORNERS, Leaf, _batched, _corners, _lattice, _leaf_contours,
                                      _point_sampler, _shared_device)
 from surfaces.meshes import TriMesh
+from surfaces.queries import require_queries
 
 
 def _sample_edges(params, endpoints, fractions):
     start, end = endpoints.astype(float).transpose(1, 0, 2)
-    return start + fractions[:, None] * (end - start)
+    return start + fractions[:, None] * (end - start), None
+
+
+def _affine_cells(params, classify, lo, hi, samples, crossing, tolerance):
+    accept, slabs, _ = certify_cells(params, classify, lo, hi, samples, crossing, tolerance)
+    return crossing, slabs, crossing & ~accept
 
 
 def _certify_cuts(classify, params, leaves, positions, contours, world, tolerance):
@@ -34,7 +40,7 @@ def _certify_cuts(classify, params, leaves, positions, contours, world, toleranc
     origins = np.array([leaves[i].origin for i in ids])
     lo, hi = world(origins), world(origins + np.array([[leaves[i].width] for i in ids]))
     start, end = np.moveaxis(world(np.array(edges)), 2, 0)
-    points = np.array([[positions[edge] for edge in row] for row in edges], np.float32)
+    points = np.array([[positions.point(edge) for edge in row] for row in edges], np.float32)
 
     # Reserve the rounding error of a stored fan center, then round inward.
     scale = np.linalg.norm(np.maximum(np.abs(lo), np.abs(hi)).astype(float), axis=1)
@@ -66,7 +72,7 @@ def _mesh_leaves(leaves, positions, links_by_leaf, world):
             while edge != start:
                 loop.append(edge)
                 edge, _ = links.pop(edge)
-            ids = [vertex_id(positions[key]) for key in loop]
+            ids = [vertex_id(positions.point(key)) for key in loop]
             if len(set(ids)) < 3:
                 continue
             if len(ids) == 3:
@@ -97,8 +103,7 @@ def _mesh_leaves(leaves, positions, links_by_leaf, world):
     meshed = set(owners[keep])
     collapsed = [leaf.cell for i, leaf in enumerate(leaves) if i not in meshed]
     used, inverse = np.unique(faces.reshape(-1), return_inverse=True)
-    return (vertices[used],
-            inverse.reshape(-1, 3).astype(np.int32), collapsed)
+    return Assembly(vertices[used], inverse.reshape(-1, 3).astype(np.int32), collapsed, None)
 
 
 def _mesh_blocks(params, sample, world, origins, width):
@@ -116,10 +121,10 @@ def _mesh_blocks(params, sample, world, origins, width):
     cells, corners = cells[order], corners[tuple(crossing[order].T)]
     values = dict(zip(map(tuple, _corners(cells, 1).reshape(-1, 3)), corners.reshape(-1), strict=True))
     leaves = [Leaf(tuple(cell), 1, None, False) for cell in cells]
-    positions, contours = _leaf_contours(leaves, 1, world, lambda points: [values[p] for p in map(tuple, points)],
-                                         params, _sample_edges)
-    vertices, faces, _ = _mesh_leaves(leaves, positions, contours, world)
-    return TriMesh(*jax.device_put((vertices, faces), _shared_device(params)))
+    positions, contours, _ = _leaf_contours(
+        leaves, 1, world, lambda points: [values[p] for p in map(tuple, points)], params, _sample_edges)
+    mesh = _mesh_leaves(leaves, positions, contours, world)
+    return TriMesh(*jax.device_put((mesh.vertices, mesh.faces), _shared_device(params)))
 
 
 def _uniform_lattice(bounds, resolution):
@@ -136,7 +141,7 @@ def make_marching_cubes(surface, bounds, *, resolution):
     number of cells per axis. Nothing is certified: features between grid
     points can be missed.
     """
-    _require_queries(surface, "signed_value")
+    require_queries(surface, "signed_value")
     resolution = index(resolution)
     if resolution < 1:
         raise ValueError("resolution must be positive")
@@ -158,7 +163,7 @@ def make_hierarchical_marching_cubes(surface, bounds, *, depth, dense_levels=3):
     dense_levels halvings per axis are sampled densely. The surface must
     implement signed_value and classify_box, whose bounds decide the cost.
     """
-    _require_queries(surface, "signed_value", "classify_box")
+    require_queries(surface, "signed_value", "classify_box")
     depth, dense_levels = index(depth), index(dense_levels)
     if not 0 <= dense_levels <= depth <= 20:
         raise ValueError("need 0 <= dense_levels <= depth <= 20")
@@ -199,7 +204,7 @@ def make_certified_affine_marching_cubes(surface, bounds, *, tolerance, max_dept
     Same arguments and result as make_certified_marching_cubes. The surface
     must also implement classify_affine_subcubes.
     """
-    _require_queries(surface, "classify_affine_subcubes")
+    require_queries(surface, "classify_affine_subcubes")
     classify = _batched(lambda params, lo, hi, a, b: surface.classify_affine_subcubes(params, lo, hi, a, b), 4)
     return make_adaptive_extractor(surface, bounds, tolerance, max_depth, _sample_edges, _mesh_leaves,
-                                   partial(_certify_cuts, classify))
+                                   select_cells=_affine_cells, certify_cuts=partial(_certify_cuts, classify))

@@ -255,3 +255,42 @@ def test_tangent_corner_refines_to_depth_limit(factory):
     mesh, unresolved = factory(Tangency(), bounds, tolerance=4., max_depth=3)(None)
     assert not len(mesh.elements) and not len(mesh.vertices)
     np.testing.assert_array_equal(unresolved, [[[.75, .8125, .875], [1., 1., 1.]]])
+
+
+@pytest.mark.parametrize("factory", [
+    make_certified_marching_cubes, make_certified_affine_marching_cubes, make_certified_dual_contouring,
+])
+def test_exclusion_at_limit_keeps_hidden_components(factory):
+    pytest.importorskip("jnp_bounds")
+    from surfaces.implicit.jnp_bounded import jnpboundedImplicit
+
+    surface = jnpboundedImplicit(1, fn=lambda offset, p: jnp.sum(p**2) + offset,
+                                 level_set=0., dim=3, interval_representation="endpoints")
+    extract = factory(surface, BOUNDS, tolerance=.1, max_depth=0)
+    # Both fields have positive corners and inconclusive root enclosures.
+    for offset in (.5, -.5):
+        value = jnp.float32(offset)
+        assert surface.classify_box(value, *map(jnp.asarray, BOUNDS)) == 0
+        mesh, unresolved = extract(value)
+        assert not len(mesh.elements)
+        if offset > 0:
+            assert not len(unresolved)
+        else:
+            np.testing.assert_array_equal(unresolved, [BOUNDS])
+
+
+@pytest.mark.parametrize("factory", [make_certified_marching_cubes, make_certified_dual_contouring])
+def test_depth_limit_preserves_known_crossings_without_exclusion(factory):
+    class ObliquePlane:
+        def signed_value(self, params, p):
+            return p[0] + p[1]
+
+        def classify_box(self, params, lower, upper):
+            return 0
+
+        def classify_subcubes(self, *args):
+            raise AssertionError("a known crossing cannot be excluded")
+
+    mesh, unresolved = factory(ObliquePlane(), BOUNDS, tolerance=.1, max_depth=0)(None)
+    assert not len(mesh.elements)
+    np.testing.assert_array_equal(unresolved, [BOUNDS])

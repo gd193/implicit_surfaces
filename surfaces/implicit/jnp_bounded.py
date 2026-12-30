@@ -12,10 +12,11 @@ import jax.numpy as jnp
 from jnp_bounds import interval_arithmetic
 from jnp_bounds.autobounds import taylor_bounds
 from jnp_bounds.mixed_polynomials_arithmetic import center_jet
-from jnp_bounds.runtime.ranges import value_range
+from jnp_bounds.runtime.ranges import triangle_range, value_range
 from jnp_bounds.runtime.roots import clear_radius, first_exit
 from jnp_bounds.types import Interval, MidpointRadius, MixedIntervalPolynomial
 
+from surfaces.queries import LocalJet
 from surfaces.step_policy import grow_shrink
 
 from .base import ImplicitSurface
@@ -72,6 +73,7 @@ class jnpboundedImplicit(ImplicitSurface):
             lambda params, origin, direction, t: self._scalar_field(params, origin + t[0] * direction)
         )
         self._derivative_bounds = {}
+        self._patch_bounds = self._bounds(self._patch_field)
 
     def _scalar_field(self, params, x):
         return jnp.asarray(self.fn(params, x)).reshape(())
@@ -176,3 +178,41 @@ class jnpboundedImplicit(ImplicitSurface):
         enclosure = self._field_bounds(params, x, z_region=(-reach, reach)).polynomial_enclosure
         radius, clear = clear_radius(enclosure, reach, level=self.level_set)
         return center_jet(enclosure).value - self.level_set, radius, clear
+
+    def make_local_jet(self, order):
+        """Return a point query for the signed residual and fixed spatial derivatives."""
+        if order not in (1, 2):
+            raise ValueError("Local jet order must be 1 or 2")
+        if self.autobounds_max_degree <= order:
+            raise NotImplementedError(f"Order {order} requires Taylor degree {order + 1} or higher")
+
+        def query(params, point):
+            enclosure = self._field_bounds(params, point, z_region=(0., 0.)).polynomial_enclosure
+            jet = center_jet(enclosure)
+            return LocalJet(jet.value - self.level_set, jet.gradient, jet.hessian if order == 2 else None)
+
+        return query
+
+    # Triangles. Chart offsets start at the centroid.
+    def _patch_field(self, params, center, edges, uv):
+        return self._scalar_field(params, center + uv[0] * edges[0] + uv[1] * edges[1])
+
+    def check_triangle(self, params, vertices, epsilon):
+        """Opposite signs on both offset triangles bracket a zero on every normal."""
+        if self.dim != 3 or vertices.shape != (3, 3):
+            raise ValueError("check_triangle requires three vertices in 3D")
+        center = jnp.mean(vertices, axis=0)
+        edges = vertices[1:] - vertices[0]
+        normal = jnp.cross(edges[0], edges[1])
+        normal = normal / jnp.linalg.norm(normal)
+        third, two_thirds = (jnp.nextafter(jnp.asarray(v, center.dtype), jnp.inf) for v in (1 / 3, 2 / 3))
+        corners = jnp.stack((jnp.stack((-third, two_thirds, -third)), jnp.stack((-third, -third, two_thirds))))
+        low, high = jnp.full(2, -third), jnp.full(2, two_thirds)
+
+        def sign(offset):
+            enclosure = self._patch_bounds(params, center + offset * normal, edges, jnp.zeros(2, center.dtype),
+                                           z_region=(low, high)).polynomial_enclosure
+            return _interval_sign(*interval_arithmetic.endpoints(triangle_range(enclosure, corners)), self.level_set)
+
+        epsilon = jnp.asarray(epsilon, center.dtype)
+        return sign(epsilon) * sign(-epsilon) == -1

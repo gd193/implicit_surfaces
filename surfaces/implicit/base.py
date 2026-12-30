@@ -3,6 +3,8 @@ import jax.numpy as jnp
 from typing import Any, Callable, Tuple
 import abc
 
+from surfaces.queries import optional_query
+
 from .primitives import safe_norm
 
 
@@ -42,6 +44,7 @@ class ImplicitSurface(abc.ABC):
         """
         return jnp.where(jnp.dot(direction, normal) > 0, -direction, direction)
 
+    @optional_query
     def star_radius(
         self, params, position, radius_cap, *, on_boundary=False, normal=None
     ):
@@ -52,6 +55,7 @@ class ImplicitSurface(abc.ABC):
         """
         raise NotImplementedError(f"{type(self).__name__} does not support star radii")
 
+    @optional_query
     def intersect_ray(
         self, params, origin, direction, max_distance, *, on_boundary=False
     ):
@@ -101,6 +105,7 @@ class ImplicitSurface(abc.ABC):
         return jnp.where(classified, sign, jnp.int8(0))
 
 
+    @optional_query
     def box_bounds(self, params: Any, lower: jnp.ndarray, upper: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.ndarray]:
         """
         Provably-valid (lo, hi) interval of f over the axis-aligned box [lower, upper].
@@ -133,6 +138,7 @@ class ImplicitSurface(abc.ABC):
         """
         return jax.vmap(lambda lo, hi: self.classify_box(params, lo, hi))(sub_lowers, sub_uppers)
 
+    @optional_query
     def classify_affine_subcubes(self, params, parent_lower, parent_upper, sub_lowers, sub_uppers):
         """
         `classify_subcubes` with signs shared by one family of affine functions.
@@ -142,6 +148,24 @@ class ImplicitSurface(abc.ABC):
         """
         raise NotImplementedError(f"{type(self).__name__} does not support affine box signs")
 
+
+    @optional_query
+    def make_local_jet(self, order):
+        """Build a (params, point) -> LocalJet query, checking support up front.
+
+        Order 1 supplies the signed residual and gradient, with Hessian None.
+        Order 2 also supplies the spatial Hessian. Neither assumes a zero residual.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not implement make_local_jet")
+
+    @optional_query
+    def check_triangle(self, params, vertices, epsilon):
+        """True proves a zero within epsilon along every triangle normal segment.
+
+        The triangle has three 3D vertices. False means undecided. This checks
+        distance from the triangle to the surface only, without counting roots.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not implement check_triangle")
 
     @abc.abstractmethod
     def ray_step(self, params: jnp.ndarray, ray_origin: jnp.ndarray,

@@ -16,10 +16,9 @@ from sphereWalker.ops import average_draws, finish_step, walker_status
 from sphereWalker.types import GradientStarWalkerState, StarWalkerState, WoStParameters
 from sphereWalker.types import WalkerTermination as WT
 from sphereWalker.walk import WalkIntegrator, check_broadcast
-from surfaces.implicit.base import ImplicitSurface
 from surfaces.implicit.lipschitz import sdfImplicit
 from surfaces.implicit.primitives.sdfnd import bbox_sdf, box_contact_count
-from surfaces.queries import EmptySphereQuery
+from surfaces.queries import EmptySphereQuery, require_queries
 from utils.sampling_primitives import (
     sample_box_boundary_in_ball,
     sample_green_radius,
@@ -45,10 +44,7 @@ class WoStIntegrator(WalkIntegrator[StarWalkerState]):
                  neumann_surface, max_radius=math.inf, neumann_condition_fn=None, **kwargs):
         if neumann_surface.dim != dim:
             raise ValueError("Neumann surface dimension must match the integrator")
-        for name in ("star_radius", "intersect_ray"):
-            if getattr(type(neumann_surface), name, None) is getattr(ImplicitSurface, name):
-                raise NotImplementedError(
-                    f"{type(neumann_surface).__name__} does not implement {name}")
+        require_queries(neumann_surface, "star_radius", "intersect_ray")
         if (neumann_condition_fn is not None
                 and not (type(neumann_surface) is sdfImplicit and neumann_surface.fn is bbox_sdf)):
             raise NotImplementedError(

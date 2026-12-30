@@ -3,7 +3,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from meshExtractor.dual import _fit_vertex, _hermite_sampler
+from meshExtractor.dual import _first_order_jet, _fit_vertex, _hermite_sampler
 from meshExtractor.results import AdaptiveMeshResult
 from surfaces.implicit.lipschitz import lipschitzImplicit
 from surfaces.implicit.primitives import bbox_sdf, sphere_sdf
@@ -66,12 +66,14 @@ def extract_planar(depth):
                 owners.append(origin)
 
     endpoints = world(np.asarray(list(edge_ids)))
-    hermite = _hermite_sampler(surface)(None, endpoints[:, 0], endpoints[:, 1]).astype(float)
+    sample = _hermite_sampler(surface, _first_order_jet(surface), order=1)
+    points, jets = sample(None, endpoints, None)
     dual = []
     dual_segments = np.full((len(edge_ids), 2), -1, dtype=np.int32)
     for cell, (origin, edges) in enumerate(zip(owners, segments, strict=True)):
-        points, normals = np.split(hermite[list(edges)], 2, axis=1)
-        dual.append(_fit_vertex(points, normals, world(origin), world(origin + 1)))
+        ids = list(edges)
+        dual.append(_fit_vertex(points[ids], jets.gradient[ids], jets.residual[ids],
+                                world(origin), world(origin + 1)))
         start, end = edges
         dual_segments[start, 1] = cell
         dual_segments[end, 0] = cell

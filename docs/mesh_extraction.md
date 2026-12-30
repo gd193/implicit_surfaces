@@ -35,10 +35,16 @@ Each extractor uses the surface only through its queries. A missing query raises
 | `make_certified_marching_cubes` | plus `classify_box`, `classify_subcubes` | Adaptive cells within `tolerance`, and unresolved boxes |
 | `make_certified_affine_marching_cubes` | plus `classify_affine_subcubes` | The same, with large cells cut at any angle |
 | `make_certified_dual_contouring` | as certified marching cubes, and gradients | Adaptive cells with fitted vertices, and unresolved boxes |
+| `make_certified_hermite_dual_contouring` | box queries, `signed_value`, `make_local_jet(1)`, `check_triangle` | Residual-corrected Hermite fit and two-sided distance checks |
+| `make_certified_curvature_dual_contouring` | same, with `make_local_jet(2)` | Curvature-dependent refinement and diagonals with the same checks |
 
 Every implicit and explicit surface answers the box queries.
 `jnpboundedImplicit` and `affineImplicit` also answer `classify_affine_subcubes`.
-The extractors share contour tracing, and the certified ones share the octree.
+Only `jnpboundedImplicit` currently supplies both `make_local_jet` and
+`check_triangle`. All extractors share contour tracing. The certified ones
+share the octree and its exclusion rule. At the depth limit, same-sign cells
+get up to four additional levels of box sign checks. These checks add no mesh
+vertices and can reduce unresolved counts relative to earlier benchmarks.
 
 ## Uniform marching cubes
 
@@ -68,7 +74,7 @@ The bounds only save work. Like the uniform grid, the mesh carries no distance
 bound, and features inside a surviving cell can be missed. To reproduce the
 paper's bounds, use `affineImplicit` from `surfaces.implicit.affine` with
 `arithmetic="affine_full"`. It takes the same field as `jnpboundedImplicit`, so
-either bound can drive any extractor. As published, it does not account for
+both can drive the box and affine extractors. As published, it does not account for
 floating-point rounding.
 
 Rules for ReLU, ELU, softplus, sigmoid, tanh, sine, `abs` and squares are built
@@ -204,7 +210,9 @@ The eager extractor returns an indexed `TriMesh`. It refines shared crossing
 edges by bracketed bisection and interpolation. It uses
 `surface.spatial_derivative(params, point)` for Hermite normals, or JAX
 autodiff of `signed_value` on surfaces that supply only point values.
-Each active cell fits a box-constrained least-squares vertex. Rank-deficient
+Each active cell fits a box-constrained least-squares vertex. All dual
+extractors retain the signed residual at each approximate crossing `p` and
+fit the planes `residual + gradient · (x - p) = 0`. Rank-deficient
 fits favor the crossing centroid. Multiple contour loops in one cell trigger
 subdivision or an unresolved box at the depth limit.
 
@@ -218,3 +226,73 @@ marching cubes. Query batching runs on the JAX device.
 
 The [mesh benchmark](benchmarks/mesh_extraction.md) runs certified marching cubes and dual contouring
 with `--backend mc-adaptive dual-adaptive`.
+
+## Verified Hermite dual contouring
+
+The command line examples use smooth polynomial fields for the sphere and
+torus. The SDF examples above use the same zero sets with different defining
+functions.
+
+```sh
+python scripts/extract_mesh.py --surface torus --extractor affine-mc --max-depth 6 --tolerance .1 --out affine.obj
+python scripts/extract_mesh.py --surface torus --extractor hermite-dc --max-depth 6 --tolerance .1 --out hermite.obj
+python scripts/extract_mesh.py --surface torus --extractor curvature-dc --max-depth 6 --tolerance .1 --out curvature.obj
+```
+
+These select Taylor degrees 1, 2 and 3 respectively. To use a custom field,
+pass a surface with the required queries to the extractor.
+
+```python
+import jax.numpy as jnp
+from meshExtractor import make_certified_hermite_dual_contouring
+from surfaces.implicit.jnp_bounded import jnpboundedImplicit
+
+surface = jnpboundedImplicit(2, fn=lambda r, p: jnp.sum(p**2) - r*r,
+                             level_set=.01, dim=3, interval_representation="endpoints")
+extract = make_certified_hermite_dual_contouring(
+    surface, ((-1.,) * 3, (1.,) * 3), tolerance=.12, max_depth=4)
+mesh, unresolved = extract(jnp.float32(.6))
+```
+
+The surface owns the Taylor coefficients. Its `make_local_jet(order)` returns a
+JAX query `(params, point) -> LocalJet(residual, gradient, hessian)`. The residual
+includes the level shift. The Hessian is `None` at order 1. AutoBound requires
+degree at least `order + 1` for these fixed derivatives. Missing capabilities
+raise at construction.
+
+These extractors require regular crossings. A singular or nonfinite jet
+triggers refinement. Both check the assembled mesh in both directions.
+
+## Curvature-guided dual contouring
+
+The curvature variant projects the Hessian onto the tangent plane with
+`P = I - n nᵀ`, where `n` is the unit gradient. For a chord `d` it predicts
+a midpoint error of `|dᵀ P H P d| / (8 ‖gradient‖)`. Each quad uses the
+diagonal with smaller predicted error. When the difference is within one FP32
+epsilon times the tolerance, the shorter diagonal wins. Edges above tolerance
+trigger octree subdivision. This is a construction heuristic.
+Both methods return flat triangles on the shared dual grid.
+
+## Checking both verified dual meshes
+
+1. **Mesh to surface.** For every surviving triangle, the surface query
+   `check_triangle(params, triangle, tolerance)` must return true. AutoBound bounds
+   both parallel offset triangles with triangular Bernstein coefficients of the quadratic or cubic enclosure. Strict opposite
+   signs imply a crossing on every normal segment by continuity.
+2. **Surface to mesh.** Subdivide each active leaf up to four more times for
+   verification only. Exclude sub-boxes with a strict field sign. For each
+   remaining box with center `c` and half-diagonal `r`, find a point `q` on
+   an actual triangle with `‖c - q‖ + r <= tolerance`. The triangle inequality
+   then covers every possible zero in that box. The search uses nearby face
+   centroids and nonnegative barycentric weights. Missing a closer triangle
+   can cause extra refinement.
+
+Failed checks split the responsible leaves. At the depth limit they become
+unresolved boxes. The extractor rebuilds and checks the new boundary faces.
+
+The distance claim requires continuous fields and valid enclosures. Offset
+queries can extend one tolerance outside the extraction domain, so forward
+distance is to the full level set. Reverse coverage applies inside the domain
+outside the reported unresolved boxes. The checks allow multiple nearby
+sheets and give no topology guarantee. Coefficient construction and host
+geometry use floating point without a complete rounding-error bound.

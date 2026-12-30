@@ -1,6 +1,6 @@
-"""Geometry queries paired with a step policy, shared by marchers and walkers.
+"""Shared surface queries, capability checks and traversal policies.
 
-A surface query returns (residual, distance, clear) for a given reach. The
+A traversal query returns (residual, distance, clear) for a given reach. The
 reach is the world-space distance the query looks ahead. `distance` is safe to
 advance, whatever the policy does. `clear` only steers the policy. It says that
 the bound held over the whole reach, so looking further may pay off. Residuals are
@@ -12,6 +12,20 @@ from typing import Any, Callable, NamedTuple
 
 import jax
 import jax.numpy as jnp
+
+
+def optional_query(method):
+    """Mark a base stub so consumers can check support without tracing a call."""
+    method.is_query_stub = True
+    return method
+
+
+def require_queries(surface, *names):
+    """Reject missing queries and inherited stubs, allowing concrete defaults."""
+    for name in names:
+        query = getattr(type(surface), name, None)
+        if not callable(query) or getattr(query, "is_query_stub", False):
+            raise NotImplementedError(f"{type(surface).__name__} does not implement {name}")
 
 
 class RayStep(NamedTuple):
@@ -37,6 +51,13 @@ class SurfaceHit(NamedTuple):
     position: jax.Array
     normal: jax.Array  # meaningful only for HIT
     status: jax.Array  # HIT, EXIT (clear segment), or explicit failure
+
+
+class LocalJet(NamedTuple):
+    """Signed field value and spatial derivatives at one point."""
+    residual: jax.Array
+    gradient: jax.Array
+    hessian: jax.Array | None
 
 
 class RayQuery:

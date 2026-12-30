@@ -7,7 +7,19 @@ from typing import NamedTuple
 import jax
 import numpy as np
 
+from surfaces.queries import LocalJet
+
 _CORNERS = np.array(list(product((0, 1), repeat=3)), dtype=np.int32)
+
+
+class Crossings(NamedTuple):
+    """Edge-to-row map and batched geometry for one contour partition."""
+    indices: dict
+    points: np.ndarray
+    jets: LocalJet | None
+
+    def point(self, edge):
+        return self.points[self.indices[edge]]
 
 
 class Leaf(NamedTuple):
@@ -32,8 +44,9 @@ def _batched(query, input_count, size=256):
             count = min(len(arrays[0]) - start, size)
             capacity = 1 << (count - 1).bit_length()
             ids = start + np.minimum(np.arange(capacity), count - 1)
-            chunks.append(np.asarray(evaluate(params, *(a[ids] for a in arrays)))[:count])
-        return np.concatenate(chunks)
+            result = evaluate(params, *(a[ids] for a in arrays))
+            chunks.append(jax.tree.map(lambda x, n=count: np.asarray(x)[:n], result))
+        return jax.tree.map(lambda *parts: np.concatenate(parts), *chunks)
     return run
 
 
@@ -137,15 +150,32 @@ def _face_segments(leaf_tiles, values):
     return segments, fractions
 
 
-def _leaf_contours(leaves, root_width, world, values, params, sample_edges):
+def _crossings(fractions, world, params, sample_edges, previous):
+    """Reuse unchanged edge samples from the previous refinement pass."""
+    if not fractions:
+        return Crossings({}, np.empty((0, 3)), None)
+    old = previous.indices if previous is not None else {}
+    reused = [edge for edge in fractions if edge in old]
+    fresh = [edge for edge in fractions if edge not in old]
+    batches = []
+    if reused:
+        ids = [old[edge] for edge in reused]
+        batches.append(jax.tree.map(lambda x: x[ids], (previous.points, previous.jets)))
+    if fresh:
+        endpoints = world(np.asarray(fresh))
+        ratios = np.array([fractions[edge] for edge in fresh])
+        batches.append(sample_edges(params, endpoints, ratios))
+    points, jets = (batches[0] if len(batches) == 1 else
+                    jax.tree.map(lambda a, b: np.concatenate((a, b)), *batches))
+    return Crossings({e: i for i, e in enumerate(reused + fresh)}, points, jets)
+
+
+def _leaf_contours(leaves, root_width, world, values, params, sample_edges, previous=None):
     leaf_tiles = _shared_tiles(leaves, root_width)
     segments, fractions = _face_segments(leaf_tiles, values)
-    edges = list(fractions)
-    positions = {}
-    if edges:
-        endpoints = world(np.asarray(edges))
-        samples = sample_edges(params, endpoints, np.fromiter(fractions.values(), dtype=float))
-        positions = dict(zip(edges, samples, strict=True))
+    samples = _crossings(fractions, world, params, sample_edges, previous)
+    # A new neighbor may impose different slab constraints on the same edge.
+    clipped = samples._replace(points=samples.points.copy()) if any(leaf.slab for leaf in leaves) else samples
     # A true root on a crossing edge belongs to every incident certified slab.
     # Constrain the shared edge position once for all incident leaves.
     links_by_leaf = []
@@ -156,13 +186,14 @@ def _leaf_contours(leaves, root_width, world, values, params, sample_edges):
                 if leaf.slab is not None:
                     axis, lo, hi = leaf.slab
                     for key in (a, b):
-                        positions[key][axis] = np.clip(positions[key][axis], lo, hi)
+                        point = clipped.point(key)
+                        point[axis] = np.clip(point[axis], lo, hi)
                 if not side:
                     a, b = b, a
                 links[a] = (b, tile)
         links_by_leaf.append(links)
 
-    return positions, links_by_leaf
+    return clipped, links_by_leaf, samples
 
 
 def _point_sampler(surface, size=256):

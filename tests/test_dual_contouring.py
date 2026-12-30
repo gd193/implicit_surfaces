@@ -6,9 +6,13 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from meshExtractor import (
+    make_certified_curvature_dual_contouring,
+    make_certified_dual_contouring,
+    make_certified_hermite_dual_contouring,
+)
 from surfaces.implicit.lipschitz import lipschitzImplicit
 from surfaces.meshes import TriMesh
-from meshExtractor import make_certified_dual_contouring
 
 
 def _mesh_checks(vertices, faces, closed=False):
@@ -106,3 +110,100 @@ def test_two_contours_in_one_cell_require_subdivision():
     vertices, faces = _mesh_checks(refined.mesh.vertices, refined.mesh.elements)
     assert len(faces)
     assert np.all(np.ptp(vertices[faces], axis=1) < .5)
+
+
+def _bounded(degree, field, level=0., storage="endpoints"):
+    pytest.importorskip("jnp_bounds")
+    from surfaces.implicit.jnp_bounded import jnpboundedImplicit
+
+    return jnpboundedImplicit(degree, fn=field, level_set=level, dim=3, interval_representation=storage)
+
+
+BOUNDS = ((-1.,) * 3, (1.,) * 3)
+
+
+@pytest.mark.parametrize("degree,factory,storage", [
+    (2, make_certified_hermite_dual_contouring, "endpoints"),
+    (3, make_certified_curvature_dual_contouring, "midpoint_radius"),
+])
+def test_verified_sphere(degree, factory, storage):
+    surface = _bounded(degree, lambda r, p: jnp.sum(p**2) - r*r, level=.01, storage=storage)
+    tolerance = .12
+    extract = factory(surface, BOUNDS, tolerance=tolerance, max_depth=4)
+    for r in (.6, .48):
+        mesh, unresolved = extract(jnp.float32(r))
+        assert not len(unresolved) and len(mesh.elements)
+        vertices, faces = _mesh_checks(mesh.vertices, mesh.elements, closed=True)
+        a, b, c = vertices[faces].transpose(1, 0, 2)
+        assert np.all((np.cross(b - a, c - a) * a).sum(1) > 0)
+        samples = np.vstack((vertices, (a + b + c) / 3, (a + b) / 2))
+        assert np.max(np.abs(np.linalg.norm(samples, axis=1) - np.sqrt(r*r + .01))) < tolerance
+    mesh, unresolved = extract(jnp.float32(3.))
+    assert not len(mesh.elements) and not len(unresolved)
+
+
+def test_verification_requires_fixed_derivatives_and_triangle_query():
+    def plane(_, p):
+        return p[2]
+    with pytest.raises(NotImplementedError, match="make_local_jet"):
+        make_certified_hermite_dual_contouring(lipschitzImplicit(1., fn=plane, level_set=0., dim=3),
+                                               BOUNDS, tolerance=.1)
+    class JetOnly(lipschitzImplicit):
+        def make_local_jet(self, order):
+            raise AssertionError("all required queries must be present before building the jet")
+
+    with pytest.raises(NotImplementedError, match="check_triangle"):
+        make_certified_hermite_dual_contouring(JetOnly(1., fn=plane, level_set=0., dim=3), BOUNDS, tolerance=.1)
+    with pytest.raises(ValueError, match="order"):
+        _bounded(3, plane).make_local_jet(3)
+    with pytest.raises(ValueError, match="3D"):
+        _bounded(2, plane).check_triangle(None, jnp.zeros((3, 2)), .1)
+    with pytest.raises(NotImplementedError, match="degree 2"):
+        make_certified_hermite_dual_contouring(_bounded(1, plane), BOUNDS, tolerance=.1)
+    with pytest.raises(NotImplementedError, match="degree 3"):
+        make_certified_curvature_dual_contouring(_bounded(2, plane), BOUNDS, tolerance=.1)
+
+
+def test_unverified_faces_are_removed_even_at_depth_limit():
+    # The edge samples agree with a plane, but the center rises above tolerance.
+    def bent(bend, p):
+        return p[2] - bend * (1 - p[0]**2)**2
+
+    extract = make_certified_hermite_dual_contouring(_bounded(2, bent), BOUNDS, tolerance=.25, max_depth=0)
+    mesh, unresolved = extract(jnp.float32(0.))
+    assert len(mesh.elements) and not len(unresolved)
+    mesh, unresolved = extract(jnp.float32(.6))
+    assert not len(mesh.elements)
+    np.testing.assert_array_equal(unresolved, [BOUNDS])
+
+
+def test_reverse_coverage_rejects_a_hidden_sheet():
+    # All normal offsets of the fitted plane have opposite signs. Two more
+    # interior sheets at .55 and .75 are invisible to the corner signs.
+    def field(_, p):
+        return p[2] * (p[2] - .55) * (p[2] - .75)
+
+    surface = _bounded(3, field)
+    triangle = jnp.array([[-1., -1., 0.], [1., -1., 0.], [0., 1., 0.]])
+    assert surface.check_triangle(None, triangle, .25)
+    mesh, unresolved = make_certified_curvature_dual_contouring(surface, BOUNDS, tolerance=.25, max_depth=0)(None)
+    assert not len(mesh.elements)
+    np.testing.assert_array_equal(unresolved, [BOUNDS])
+
+
+def test_curvature_selects_longer_flat_diagonal():
+    def graph(sign, p):
+        return p[2] - .12 * (p[0] + sign*p[1])**2 - .1
+
+    extract = make_certified_curvature_dual_contouring(_bounded(3, graph), BOUNDS, tolerance=.18, max_depth=2)
+    for sign in (1., -1.):
+        mesh, unresolved = extract(jnp.float32(sign))
+        assert not len(unresolved)
+        v, f = np.asarray(mesh.vertices), np.asarray(mesh.elements)
+        interior = f[(np.abs(v[f, :2]) < 1).all(axis=(1, 2))]
+        assert len(interior) == 2
+        ids, counts = np.unique(interior, return_counts=True)
+        a, b = v[ids[counts == 2]]
+        c, d = v[ids[counts == 1]]
+        assert np.linalg.norm(a - b) > np.linalg.norm(c - d)
+        assert abs((a - b) @ [1., sign, 0.]) < 1e-5
