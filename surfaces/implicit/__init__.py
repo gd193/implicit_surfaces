@@ -1,7 +1,7 @@
 """Implicit surface family.
 
 Level-set surfaces of `fn(params, x) - level_set`. Bound machinery
-(Lipschitz / autobound / Harnack) provides the
+(Lipschitz / autobound / affine / Harnack) provides the
 query methods (`empty_sphere`, `ray_step`, `classify_box`) consumed by
 integrators and renderers.
 """

@@ -11,10 +11,12 @@ from rayMarcher.materials import Material, scatter
 from rayMarcher.sampler import generate_antialiased_ray
 from sphereWalker import WoSIntegrator
 from sphereWalker.types import WalkerTermination as WT
+from surfaces.implicit.affine import affineImplicit
+from surfaces.implicit.affine_arithmetic import convex_rule, register_activation
 from surfaces.implicit.harmonic import poissonSurface
 from surfaces.implicit.lipschitz import lipschitzImplicit
 from surfaces.implicit.primitives import sphere_sdf
-from surfaces.queries import EmptySphereQuery
+from surfaces.queries import EmptySphereQuery, RayQuery
 from surfaces.step_policy import grow_shrink
 from utils.sampling_primitives import (
     sample_uniform_ray_bbox_2d,
@@ -316,3 +318,92 @@ def test_autobound_empty_sphere_constant_enclosure(dim):
     assert float(residual) == 0.
     assert float(radius) == 0.
     assert float(next_reach) == 1.
+
+
+def _absolute(x):
+    return jax.nn.relu(x) + jax.nn.relu(-x)
+
+
+@pytest.mark.parametrize("arithmetic", ["interval", "affine_fixed", "affine_full"])
+def test_affine_arithmetic_encloses_the_field(arithmetic):
+    weights = jnp.asarray(np.random.default_rng(3).normal(size=(3, 6)), jnp.float32)
+    fields = {
+        "relu": lambda p, x: jnp.sum(jax.nn.relu(x @ weights + p)),
+        "elu": lambda p, x: jax.nn.elu(x @ weights - p) @ weights[0],
+        "softplus": lambda p, x: jax.nn.softplus(4 * (x @ weights)) @ weights[1] + p,
+        "sigmoid": lambda p, x: jax.nn.sigmoid(3 * (x @ weights) + p) @ weights[0],
+        "abs": lambda p, x: jnp.abs(x @ weights - p) @ weights[2],
+        "sin": lambda p, x: jnp.sin(3 * (x @ weights) + p) @ weights[2],
+        "branches": lambda p, x: jnp.tanh(x @ weights)[0] * jnp.sin(x[1]) - (x[2] - p)**2 / 2,
+        # Each branch has range [0, 1]. Sharing error symbols would cancel them.
+        "cancellation": lambda p, x: _absolute(x[0]) - _absolute(x[1]),
+    }
+    rng = np.random.default_rng(4)
+    center = rng.uniform(-1, 1, (64, 3)).astype(np.float32)
+    half = rng.uniform(.01, 1, (64, 3)).astype(np.float32)
+    points = center[:, None] + half[:, None] * rng.uniform(-1, 1, (64, 512, 3)).astype(np.float32)
+    for name, fn in fields.items():
+        surface = affineImplicit(fn=fn, level_set=.1, dim=3, arithmetic=arithmetic)
+        param = jnp.float32(.3)
+        lower, upper = jax.vmap(surface.box_bounds, (None, 0, 0))(param, center - half, center + half)
+        values = np.asarray(jax.vmap(jax.vmap(fn, (None, 0)), (None, 0))(param, points))
+        assert np.all(lower <= values.min(axis=1) + 1e-5) and np.all(values.max(axis=1) <= upper + 1e-5), name
+        subs = center[:, None] + half[:, None] * rng.uniform(-1, .5, (64, 8, 3)).astype(np.float32)
+        sizes = .5 * half[:, None]
+        signs = np.asarray(jax.vmap(surface.classify_affine_subcubes, (None, 0, 0, 0, 0))(
+            param, center - half, center + half, subs, subs + sizes))
+        inside = subs[:, :, None] + sizes[:, None] * rng.uniform(0, 1, (64, 8, 64, 3)).astype(np.float32)
+        residual = np.asarray(jax.vmap(jax.vmap(jax.vmap(surface.signed_value, (None, 0)), (None, 0)), (None, 0))(
+            param, inside))
+        assert np.all((signs[..., None] == 0) | (np.sign(residual) == signs[..., None])), name
+
+
+def test_affine_arithmetic_reference_values_and_unsupported_operations():
+    lower, upper = -jnp.ones(2), jnp.ones(2)
+
+    def bounds(fn, arithmetic="affine_full"):
+        return affineImplicit(fn=fn, level_set=0., dim=2, arithmetic=arithmetic).box_bounds(None, lower, upper)
+
+    # On [-1, 1], ReLU lies within 1/4 of (x + 1/2) / 2.
+    np.testing.assert_allclose(bounds(lambda _, x: jax.nn.relu(x[0])), (-.5, 1.))
+    # Affine symbols cancel in differences. Intervals do not.
+    np.testing.assert_allclose(bounds(lambda _, x: x[0] - x[0]), (0., 0.))
+    np.testing.assert_allclose(bounds(lambda _, x: x[0] - x[0], "interval"), (-2., 2.))
+    with pytest.raises(NotImplementedError, match="exp"):
+        bounds(lambda _, x: jnp.exp(x[0]))
+    # The name alone does not make a function the standard ELU.
+    with pytest.raises(NotImplementedError):
+        bounds(lambda _, x: jax.nn.elu(x, alpha=2.)[0])
+
+
+@pytest.mark.parametrize("arithmetic", ["interval", "affine_fixed", "affine_full"])
+def test_affine_arithmetic_rays_and_spheres(arithmetic):
+    surface = affineImplicit(fn=lambda radius, x: jnp.sum(x**2) - radius**2, level_set=0., dim=3,
+                             arithmetic=arithmetic)
+    ray, sphere = (jax.jit(query.from_surface(surface).__call__) for query in (RayQuery, EmptySphereQuery))
+    position, direction, reach = jnp.array([0., 0., 3.]), jnp.array([0., 0., -1.]), jnp.float32(1.)
+    for _ in range(80):
+        residual, distance, reach, _ = ray(jnp.float32(1.), position, direction, reach)
+        position = position + distance * direction
+        assert residual >= 0
+    np.testing.assert_allclose(position[2], 1., atol=1e-3)
+    residual, radius, _ = sphere(jnp.float32(1.), jnp.array([0., 0., 3.]), jnp.float32(.5))
+    assert residual == 8. and radius == .5
+    assert sphere(jnp.float32(1.), jnp.array([0., 0., 3.]), jnp.float32(2.5)).radius == 0
+
+
+def test_registered_activation_bounds_a_user_function():
+    @jax.jit
+    def softened_square(x):
+        return jnp.sqrt(1 + x**2)
+
+    surface = affineImplicit(fn=lambda scale, x: softened_square(scale * x)[0], level_set=0., dim=1,
+                             arithmetic="affine_full")
+    box = jnp.float32(2.), -jnp.ones(1), jnp.ones(1)
+    with pytest.raises(NotImplementedError, match="register_activation"):
+        surface.box_bounds(*box)
+    register_activation(softened_square, convex_rule(
+        softened_square, lambda x: x / jnp.sqrt(1 + x**2), lambda slope: slope / jnp.sqrt(1 - slope**2)))
+    np.testing.assert_allclose(jax.jit(surface.box_bounds)(*box), (1., np.sqrt(5.)), rtol=1e-6)
+    with pytest.raises(ValueError, match="jax.jit"):
+        register_activation(lambda x: jnp.exp(x) + x, None)

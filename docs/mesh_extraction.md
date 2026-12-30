@@ -37,7 +37,7 @@ Each extractor uses the surface only through its queries. A missing query raises
 | `make_certified_dual_contouring` | as certified marching cubes, and gradients | Adaptive cells with fitted vertices, and unresolved boxes |
 
 Every implicit and explicit surface answers the box queries.
-`jnpboundedImplicit` also answers `classify_affine_subcubes`, at any degree.
+`jnpboundedImplicit` and `affineImplicit` also answer `classify_affine_subcubes`.
 The extractors share contour tracing, and the certified ones share the octree.
 
 ## Uniform marching cubes
@@ -65,8 +65,31 @@ each node on its own with `classify_box`, and drops nodes of strict sign. The la
 `dense_levels` halvings per axis are sampled densely.
 
 The bounds only save work. Like the uniform grid, the mesh carries no distance
-bound, and features inside a surviving cell can be missed. The paper bounds
-networks with affine arithmetic. Here the surface's own `classify_box` decides.
+bound, and features inside a surviving cell can be missed. To reproduce the
+paper's bounds, use `affineImplicit` from `surfaces.implicit.affine` with
+`arithmetic="affine_full"`. It takes the same field as `jnpboundedImplicit`, so
+either bound can drive any extractor. As published, it does not account for
+floating-point rounding.
+
+Rules for ReLU, ELU, softplus, sigmoid, tanh, sine, `abs` and squares are built
+in. Any other elementwise activation needs one rule, and the surface needs no change:
+
+```python
+import jax
+import jax.numpy as jnp
+from surfaces.implicit.affine_arithmetic import convex_rule, register_activation
+
+@jax.jit  # the wrapper gives the activation a name in the traced field
+def soft_abs(x):
+    return jnp.sqrt(1 + x**2)
+
+register_activation(soft_abs, convex_rule(
+    soft_abs, lambda x: x / jnp.sqrt(1 + x**2), lambda s: s / jnp.sqrt(1 - s**2)))
+```
+
+`convex_rule` takes the function, its derivative and the derivative's inverse. In
+general a rule is a function `rule(lower, upper) -> (slope, low, high)` with
+`low <= f(x) - slope * x <= high` on the range. A wrong rule gives wrong bounds.
 
 ## Certified marching cubes
 

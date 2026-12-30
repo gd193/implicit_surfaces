@@ -47,7 +47,7 @@ Surfaces answer one query at a time and know nothing about marching:
 | Marcher or walker | position, hit test, stopping and random numbers |
 
 The reach is the world-space distance a query looks ahead. Each surface names its
-default rule as `step_policy`: `grow_shrink()` for Taylor bounds, which tighten
+default rule as `step_policy`: `grow_shrink()` for Taylor and affine bounds, which tighten
 as the reach shrinks, and `fixed_reach` for exact, Lipschitz and Harnack
 distances. `RayQuery` and `EmptySphereQuery` pair a query with a policy and return
 `RayStep(residual, distance, next_reach, gradient)` and
