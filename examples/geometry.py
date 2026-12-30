@@ -114,13 +114,20 @@ class BoxWithoutObstacle:
         return jnp.maximum(wall, -solid), jnp.minimum(wall_radius, solid_radius), clear
 
 
+SATURN_BLEND = .4
+
+
 def saturn():
     """Sphere smoothly joined to a tilted ring, with global Lipschitz bound 1."""
     tilt = np.radians(25.)
     rot = jnp.array([[1., 0., 0.], [0., np.cos(tilt), -np.sin(tilt)], [0., np.sin(tilt), np.cos(tilt)]])
-    params = {"planet": {"center": jnp.zeros(3), "radius": jnp.asarray(.42)},
+    params = {"rotation": rot,
+              "planet": {"center": jnp.zeros(3), "radius": jnp.asarray(.42)},
               "ring": {"center": jnp.zeros(3), "major": jnp.asarray(.72), "minor": jnp.asarray(.14)}}
-    fn = lambda p, x: smooth_union(sphere_sdf(p["planet"], x), torus_sdf(p["ring"], rot @ x), .4)
+
+    def fn(p, x):
+        return smooth_union(sphere_sdf(p["planet"], x), torus_sdf(p["ring"], p["rotation"] @ x), SATURN_BLEND)
+
     return lipschitzImplicit(lipschitz_bound=1., fn=fn, level_set=0., dim=3), params
 
 

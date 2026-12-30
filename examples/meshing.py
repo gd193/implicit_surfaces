@@ -1,22 +1,58 @@
-"""Regenerate the four depth-eight mesh extraction figures with python -m examples.meshing."""
+"""Regenerate the depth-eight mesh extraction figures with python -m examples.meshing."""
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 import pyvista as pv
 
 from examples.figure import Figure
-from examples.geometry import saturn
+from examples.geometry import SATURN_BLEND, saturn
 from examples.planar_meshing import HALF_SIZE, ROTATION, extract_planar
 from examples.visualization import INK, MUTED, TEAL
 from examples.vtk_scene import Scene
-from meshExtractor import make_certified_dual_contouring, make_certified_marching_cubes
+from meshExtractor import (make_certified_affine_marching_cubes, make_certified_dual_contouring,
+                           make_certified_marching_cubes)
+from surfaces.implicit.affine import affineImplicit
+from surfaces.implicit.affine_arithmetic import convex_rule, line_rule, register_activation
+from surfaces.implicit.primitives import smooth_union
 
 
 DEPTH = 8
 OUTPUT = Path(__file__).resolve().parents[1] / "assets/example_results/meshing"
 CORNER = ROTATION @ HALF_SIZE
 STEP = 2. / 2**DEPTH
+
+
+@jax.jit
+def _radius(squared):
+    return jnp.sqrt(jnp.maximum(squared, 0.))
+
+
+@jax.jit
+def _blend(x):
+    return -smooth_union(-x, 0., SATURN_BLEND)
+
+
+# A squared distance can have a negative affine lower bound. On intervals
+# touching zero use the constant range, elsewhere use the square-root chord.
+register_activation(_radius, line_rule(
+    _radius, lambda lo, hi: jnp.where(lo > 0, 1 / (_radius(lo) + _radius(hi)), 0.),
+    lambda slope, lo, hi: [jnp.where(slope > 0, .25 / slope**2, 0.)]))
+register_activation(_blend, convex_rule(
+    _blend, lambda x: jnp.clip(.5 + x / (2 * SATURN_BLEND), 0., 1.),
+    lambda slope: (2 * slope - 1) * SATURN_BLEND))
+
+
+def affine_saturn(p, x):
+    """Express Saturn's distances and smooth minimum with registered unary rules."""
+    planet, ring = p["planet"], p["ring"]
+    a = _radius(jnp.sum((x - planet["center"])**2)) - planet["radius"]
+    q = p["rotation"] @ x - ring["center"]
+    radial = _radius(jnp.sum(q[:2]**2) + 1e-12) - ring["major"]
+    b = _radius(radial**2 + q[2]**2 + 1e-12) - ring["minor"]
+    return a - _blend(a - b)
 
 
 def planar_view(fig, mesh, x, width, height, center, scale, detail):
@@ -47,7 +83,8 @@ def planar_view(fig, mesh, x, width, height, center, scale, detail):
 def render(method, dim, result):
     mesh, boxes = result
     fig = Figure(800, 365)
-    title = "Dual contouring" if method == "dual" else ("Marching squares" if dim == 2 else "Marching cubes")
+    title = {"marching": "Marching squares" if dim == 2 else "Marching cubes",
+             "dual": "Dual contouring", "affine": "Affine marching cubes"}[method]
     fig.text(24, 36, title, 27, serif=True)
     fig.text(776, 34, f"{dim}D   /   depth {DEPTH}", 16, align="end", color=MUTED)
     fig.line(24, 48, 776, 48)
@@ -63,7 +100,7 @@ def render(method, dim, result):
         faces = np.asarray(mesh.elements)
         body = pv.PolyData(np.asarray(mesh.vertices), np.column_stack((np.full(len(faces), 3), faces)))
         direction = np.array([1.1, -2.9, 1.65])
-        # Frame the front of the ring, then magnify the same point in both meshes.
+        # Frame the front of the ring, then magnify the same point in every mesh.
         ring_point = np.array([0., -.72 * np.cos(np.radians(25.)), .72 * np.sin(np.radians(25.))])
         for x, width, focus, scale, edges in ((24, 460, np.zeros(3), .52, False),
                                               (505, 271, ring_point, .054, True)):
@@ -86,9 +123,14 @@ def render(method, dim, result):
 def main():
     for method, result in zip(("marching", "dual"), extract_planar(DEPTH), strict=True):
         render(method, 2, result)
-    surface, params = saturn()
+    lipschitz, params = saturn()
+    affine = affineImplicit(fn=affine_saturn, arithmetic="affine_full", level_set=0., dim=3)
     tolerance = np.nextafter(np.sqrt(3.) * STEP, np.inf)
-    for method, factory in (("marching", make_certified_marching_cubes), ("dual", make_certified_dual_contouring)):
+    for method, factory, surface in (
+        ("marching", make_certified_marching_cubes, lipschitz),
+        ("dual", make_certified_dual_contouring, lipschitz),
+        ("affine", make_certified_affine_marching_cubes, affine),
+    ):
         extract = factory(surface, ((-1.,) * 3, (1.,) * 3), tolerance=tolerance, max_depth=DEPTH)
         render(method, 3, extract(params))
 

@@ -89,9 +89,16 @@ Rays use a global Lipschitz bound to find hits on a prolate spheroid. Two draws 
 
 ### Mesh extraction
 
-| Marching squares / cubes | Dual contouring |
+| Marching squares | Dual contouring |
 | :---: | :---: |
 | [<img src="assets/example_results/meshing/marching_2d.png" width="500" alt="2D marching squares. Plate with a circular cutout and a magnified corner.">](assets/example_results/meshing/marching_2d.pdf) | [<img src="assets/example_results/meshing/dual_2d.png" width="500" alt="2D dual contouring. Plate with a circular cutout and a magnified corner.">](assets/example_results/meshing/dual_2d.pdf) |
-| [<img src="assets/example_results/meshing/marching_3d.png" width="500" alt="3D marching cubes. Sphere and tilted ring with a close-up of the triangulation.">](assets/example_results/meshing/marching_3d.pdf) | [<img src="assets/example_results/meshing/dual_3d.png" width="500" alt="3D dual contouring. Sphere and tilted ring with a close-up of the triangulation.">](assets/example_results/meshing/dual_3d.pdf) |
 
-Both methods refine to depth 8, giving a finest cell width of 1/128 in a domain two units across. In 2D, marching squares places vertices on grid edges. Dual contouring fits them to the local tangents, recovering the sharp plate corner visible in the inset. In 3D, both methods triangulate the same 1-Lipschitz Saturn field. Each figure reports the emitted elements and the cells that reached the depth limit without a certificate or a mesh patch. [Reproduce the figures](examples/README.md#mesh-extraction) · [Mesh extraction guide](docs/mesh_extraction.md)
+Marching squares places vertices on grid edges. Dual contouring fits them to the local tangents, recovering the sharp plate corner visible in the inset.
+
+| Marching cubes | Affine marching cubes | Dual contouring |
+| :---: | :---: | :---: |
+| [<img src="assets/example_results/meshing/marching_3d.png" width="500" alt="3D marching cubes. Sphere and tilted ring with a close-up of the triangulation.">](assets/example_results/meshing/marching_3d.pdf) | [<img src="assets/example_results/meshing/affine_3d.png" width="500" alt="Affine marching cubes on Saturn with a close-up of the adaptive triangles on the ring.">](assets/example_results/meshing/affine_3d.pdf) | [<img src="assets/example_results/meshing/dual_3d.png" width="500" alt="3D dual contouring. Sphere and tilted ring with a close-up of the triangulation.">](assets/example_results/meshing/dual_3d.pdf) |
+
+All three 3D methods mesh the same Saturn surface. The outer two use a global Lipschitz bound. Affine marching cubes uses affine arithmetic to certify oblique cuts in larger cells. The insets show the same patch of the ring.
+
+All examples allow refinement to depth 8, giving a finest cell width of 1/128 in a domain two units across. Each figure reports the emitted elements and the cells still unresolved at the depth limit. [Reproduce the figures](examples/README.md#mesh-extraction) · [Mesh extraction guide](docs/mesh_extraction.md)

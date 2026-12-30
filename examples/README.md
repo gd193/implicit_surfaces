@@ -41,7 +41,9 @@ For the matching 36-frame neural orbit, see the [checkpoint and orbit command](.
 
 ## Mesh extraction
 
-Run `python -m examples.meshing` to regenerate the four [depth-8 figures](../README.md#mesh-extraction) as PNG previews and full-size PDFs. The planar example prunes a quadtree with a Lipschitz bound and extracts the outer plate and circular cutout as indexed line segments. The 3D example runs both octree extractors on the Saturn field with a distance tolerance equal to the finest cell diagonal (√3/128, rounded up). The enlarged views show the emitted vertices in 2D and triangle edges in 3D.
+Run `python -m examples.meshing` to regenerate the five [depth-8 figures](../README.md#mesh-extraction) as PNG previews and full-size PDFs. The planar example prunes a quadtree with a Lipschitz bound and extracts the outer plate and circular cutout as indexed line segments. The enlarged view shows the emitted vertices.
+
+The three 3D meshes use the same Saturn geometry and a distance tolerance equal to the finest cell diagonal (√3/128, rounded up). Marching cubes and dual contouring use the global Lipschitz bound. [Affine marching cubes](../docs/mesh_extraction.md#certified-affine-marching-cubes) uses `affineImplicit` with `affine_full` arithmetic and two registered rules for the square root and smooth blend. The insets show triangle edges at the same magnification.
 
 ## Primitive solution data
 
