@@ -10,7 +10,7 @@ from examples.geometry import saturn
 from examples.planar_meshing import HALF_SIZE, ROTATION, extract_planar
 from examples.visualization import INK, MUTED, TEAL
 from examples.vtk_scene import Scene
-from meshExtractor import make_dual_contouring, make_marching_cubes
+from meshExtractor import make_certified_dual_contouring, make_certified_marching_cubes
 
 
 DEPTH = 8
@@ -88,7 +88,7 @@ def main():
         render(method, 2, result)
     surface, params = saturn()
     tolerance = np.nextafter(np.sqrt(3.) * STEP, np.inf)
-    for method, factory in (("marching", make_marching_cubes), ("dual", make_dual_contouring)):
+    for method, factory in (("marching", make_certified_marching_cubes), ("dual", make_certified_dual_contouring)):
         extract = factory(surface, ((-1.,) * 3, (1.,) * 3), tolerance=tolerance, max_depth=DEPTH)
         render(method, 3, extract(params))
 

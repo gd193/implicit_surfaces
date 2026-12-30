@@ -23,17 +23,48 @@ fields and produce triangle meshes. The [depth-8 gallery](../README.md#mesh-extr
 also includes a planar quadtree example that uses marching squares and dual contouring
 to produce segment meshes.
 
-## Adaptive marching cubes
+## Choosing an extractor
+
+Each extractor uses the surface only through its queries. A missing query raises
+`NotImplementedError` when the extractor is built.
+
+| Extractor | Surface queries | Result |
+| --- | --- | --- |
+| `make_marching_cubes` | `signed_value` | Uniform grid, no guarantee |
+| `make_certified_marching_cubes` | plus `classify_box`, `classify_subcubes` | Adaptive cells within `tolerance`, and unresolved boxes |
+| `make_certified_affine_marching_cubes` | plus `classify_affine_subcubes` | The same, with large cells cut at any angle |
+| `make_certified_dual_contouring` | as certified marching cubes, and gradients | Adaptive cells with fitted vertices, and unresolved boxes |
+
+Every implicit and explicit surface answers the box queries.
+`jnpboundedImplicit` also answers `classify_affine_subcubes`, at any degree.
+The extractors share contour tracing, and the certified ones share the octree.
+
+## Uniform marching cubes
 
 ```python
 import jax.numpy as jnp
 from meshExtractor import make_marching_cubes
+from surfaces.implicit.lipschitz import sdfImplicit
+
+surface = sdfImplicit(fn=lambda radius, x: jnp.linalg.norm(x) - radius, dim=3)
+extract = make_marching_cubes(surface, ((-1.,) * 3, (1.,) * 3), resolution=64)
+mesh = extract(jnp.float32(.6))
+```
+
+This samples every grid point and returns a `TriMesh`. Features that fall
+between grid points are missed without notice.
+
+## Certified marching cubes
+
+```python
+import jax.numpy as jnp
+from meshExtractor import make_certified_marching_cubes
 from surfaces.implicit.lipschitz import lipschitzImplicit
 
 surface = lipschitzImplicit(fn=lambda radius, x: jnp.linalg.norm(x) - radius,
                             level_set=0., lipschitz_bound=1., dim=3)
-extract = make_marching_cubes(surface, ((-1.,) * 3, (1.,) * 3),
-                              tolerance=.12, max_depth=6)
+extract = make_certified_marching_cubes(surface, ((-1.,) * 3, (1.,) * 3),
+                                        tolerance=.12, max_depth=6)
 result = extract(jnp.float32(.6))
 mesh, unresolved_boxes = result.mesh, result.unresolved_boxes
 ```
@@ -41,8 +72,6 @@ mesh, unresolved_boxes = result.mesh, result.unresolved_boxes
 The extractor samples `surface.signed_value(params, point)` in a rectangular
 3D domain. A strict `classify_box` result prunes an entire subtree.
 Autobound can classify a group of child boxes using one parent enclosure.
-Point-only surfaces can provide just `signed_value`. Their same-sign boxes
-remain unresolved without a certificate.
 
 `tolerance` bounds two-sided geometric distance in world units within each
 accepted leaf. The coarse acceptance test looks for a patch spanning an
@@ -66,18 +95,71 @@ run on the host. Reuse the factory with different parameters outside JAX
 transformations. To export the accepted triangles to OBJ, run
 
 ```sh
-python scripts/extract_mesh.py --extractor mc --surface torus --max-depth 6 --tolerance .15 --out torus.obj
+python scripts/extract_mesh.py --extractor certified-mc --surface torus --max-depth 6 --tolerance .15 --out torus.obj
 ```
 
-## Adaptive dual contouring
+## Certified affine marching cubes
+
+Slabs only certify cuts along a coordinate axis. This extractor also certifies
+large cells cut at any angle. `classify_affine_subcubes` returns box signs that
+hold for every member of one family of affine functions, and at each point of
+the parent box some member equals the field. How a surface builds that family
+is its own business. A degree-one Taylor enclosure is one already. Higher
+degrees use the tangent plane shifted by the range of the remaining terms.
+
+```python
+import jax.numpy as jnp
+from meshExtractor import make_certified_affine_marching_cubes
+from surfaces.implicit.jnp_bounded import jnpboundedImplicit
+
+def field(bend, x):
+    return x[2] - .25 * x[0] - .125 * x[1] - bend * (1 - x[0]**2)
+
+surface = jnpboundedImplicit(1, fn=field, level_set=.023, dim=3,
+                             interval_representation="endpoints")
+extract = make_certified_affine_marching_cubes(surface, ((-1.,) * 3, (1.,) * 3),
+                                               tolerance=.2, max_depth=2)
+mesh, unresolved = extract(jnp.float32(.223))
+print(len(mesh.elements), len(unresolved))
+```
+
+The octree accepts such cells provisionally and assembles the contours on the
+shared face tiles. On each crossing edge, the mesher brackets the stored mesh
+vertex by at most `tolerance` in either direction. The affine query must
+prove strict opposite signs on the two remaining portions of every edge.
+A failed check triggers subdivision or an unresolved box. Refinement can
+change a neighbor's contour, so every new face partition is checked again.
+
+This bounds the distance in both directions. The affine member matching the
+field can vary from point to point, but each certified sign holds for all of them.
+
+- For a mesh point, interpolate the negative bracket ends with the same
+  weights as the mesh vertices, then do the same for the positive ends.
+  Affinity preserves both signs. The segment between these points stays
+  within tolerance and crosses the surface by continuity.
+- For a true zero, choose an affine member that vanishes there. Its plane
+  crosses every contour edge inside the corresponding bracket. Joining
+  those crossings across the face tiles traces a closed loop on the boundary
+  of the convex plane section, hence covers that boundary. The matching
+  diagonal or centroid fan covers the section. Matching barycentric weights
+  therefore produce a mesh point within tolerance of the zero.
+
+Ordinary box signs do not justify the interpolation step, since each box may
+rely on a different model. The distance guarantee assumes continuous fields,
+correct signs and valid enclosures. AutoBound bounds its stored coefficients
+and does not account for all rounding in their construction. Unresolved
+boxes preclude a global coverage claim. Even a complete distance certificate
+allows multiple nearby sheets and does not guarantee isotopy.
+
+## Certified dual contouring
 
 Use the same surface, bounds and world-space tolerance as marching cubes.
 
 ```python
-from meshExtractor import make_dual_contouring
+from meshExtractor import make_certified_dual_contouring
 
-extract = make_dual_contouring(surface, ((-1.,) * 3, (1.,) * 3),
-                               tolerance=.12, max_depth=6)
+extract = make_certified_dual_contouring(surface, ((-1.,) * 3, (1.,) * 3),
+                                         tolerance=.12, max_depth=6)
 mesh, unresolved_boxes = extract(jnp.float32(.6))
 ```
 
@@ -97,5 +179,5 @@ certified coarse slabs to keep their triangles inside the enclosure.
 The octree acceptance, unresolved-box format, and host execution model match
 marching cubes. Query batching runs on the JAX device.
 
-The [mesh benchmark](benchmarks/mesh_extraction.md) runs both adaptive pipelines
+The [mesh benchmark](benchmarks/mesh_extraction.md) runs certified marching cubes and dual contouring
 with `--backend mc-adaptive dual-adaptive`.

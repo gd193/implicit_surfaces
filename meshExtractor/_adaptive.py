@@ -1,160 +1,15 @@
-"""Shared certified octree traversal and oriented leaf boundary contours."""
-from bisect import bisect_left, bisect_right
+"""Certified octree refinement shared by marching cubes and dual contouring."""
 from collections import defaultdict
-from itertools import product
 from operator import index
 
 import jax
 import numpy as np
 
-from surfaces.meshes import TriMesh
+from meshExtractor._contours import (_CORNERS, Leaf, _batched, _corners, _lattice, _leaf_contours,
+                                     _point_sampler, _shared_device)
 from meshExtractor.results import AdaptiveMeshResult
-
-
-_CORNERS = np.array(list(product((0, 1), repeat=3)), dtype=np.int32)
-
-
-def _batched(query, input_count):
-    """Reuse compiled batch shapes across different octree frontiers."""
-    evaluate = jax.jit(jax.vmap(query, (None,) + (0,) * input_count))
-
-    def run(params, *arrays):
-        chunks = []
-        for start in range(0, len(arrays[0]), 256):
-            count = min(len(arrays[0]) - start, 256)
-            capacity = 1 << (count - 1).bit_length()
-            ids = start + np.minimum(np.arange(capacity), count - 1)
-            chunks.append(np.asarray(evaluate(params, *(a[ids] for a in arrays)))[:count])
-        return np.concatenate(chunks)
-    return run
-
-
-def _corners(origin, width):
-    return origin[:, None, :] + width * _CORNERS
-
-
-def _face_children(face):
-    axis, origin, width = face
-    half = width // 2
-    u, v = (axis + 1) % 3, (axis + 2) % 3
-    for i, j in product((0, half), repeat=2):
-        point = list(origin)
-        point[u] += i
-        point[v] += j
-        yield axis, tuple(point), half
-
-
-def _tile_corners(face):
-    axis, origin, width = face
-    u, v = (axis + 1) % 3, (axis + 2) % 3
-    corners = []
-    for i, j in ((0, 0), (width, 0), (width, width), (0, width)):
-        p = list(origin)
-        p[u] += i
-        p[v] += j
-        corners.append(tuple(p))
-    return corners
-
-
-def _shared_tiles(leaves, root_width):
-    """Partition each shared face using its finest incident dyadic tiles."""
-    split_faces = set()
-    leaf_faces = []
-    for origin, width, _ in leaves:
-        faces = []
-        for axis, side in product(range(3), (0, 1)):
-            p = list(origin)
-            p[axis] += side * width
-            faces.append(((axis, tuple(p), width), side))
-            size = width * 2
-            while size <= root_width:
-                for d in range(3):
-                    if d != axis:
-                        p[d] = p[d] // size * size
-                split_faces.add((axis, tuple(p), size))
-                size *= 2
-        leaf_faces.append(faces)
-
-    def tiles(face):
-        if face in split_faces:
-            for child in _face_children(face):
-                yield from tiles(child)
-        else:
-            yield face
-
-    return [[(tile, side) for face, side in faces for tile in tiles(face)]
-            for faces in leaf_faces]
-
-
-def _face_segments(leaf_tiles, values):
-    """Identify each crossing by its lattice edge, including split edges."""
-    tile_points = {tile: _tile_corners(tile) for faces in leaf_tiles for tile, _ in faces}
-    lines = defaultdict(set)
-    for points in tile_points.values():
-        for point in points:
-            for axis in range(3):
-                line = (axis, point[(axis + 1) % 3], point[(axis + 2) % 3])
-                lines[line].add(point[axis])
-    lines = {key: sorted(nodes) for key, nodes in lines.items()}
-
-    # Include coordinates introduced while tiling coarse faces.
-    point_keys = sorted({p for points in tile_points.values() for p in points})
-    signed = dict(zip(point_keys, values(np.asarray(point_keys)), strict=True))
-    fractions = {}
-    segments = {}
-    for tile, points in tile_points.items():
-        boundary = []
-        for a, b in zip(points, points[1:] + points[:1], strict=True):
-            axis = next(k for k in range(3) if a[k] != b[k])
-            nodes = lines[axis, a[(axis + 1) % 3], a[(axis + 2) % 3]]
-            lo, hi = sorted((a[axis], b[axis]))
-            steps = nodes[bisect_left(nodes, lo):bisect_right(nodes, hi)]
-            for s in (steps if a[axis] < b[axis] else steps[::-1])[:-1]:
-                p = list(a)
-                p[axis] = s
-                boundary.append(tuple(p))
-        crossings = []
-        for a, b in zip(boundary, boundary[1:] + boundary[:1], strict=True):
-            if (signed[a] < 0) == (signed[b] < 0):
-                continue
-            edge = tuple(sorted((a, b)))
-            if edge not in fractions:
-                p, q = edge
-                fractions[edge] = float(signed[p]) / (float(signed[p]) - float(signed[q]))
-            crossings.append((edge, signed[b] < 0))
-        # Deterministic ambiguity rule: connect across each negative boundary run.
-        segments[tile] = [(edge, crossings[(i + 1) % len(crossings)][0])
-                          for i, (edge, entering) in enumerate(crossings) if entering]
-
-    return segments, fractions
-
-
-def _leaf_contours(leaves, root_width, world, values, params, sample_edges):
-    leaf_tiles = _shared_tiles(leaves, root_width)
-    segments, fractions = _face_segments(leaf_tiles, values)
-    edges = list(fractions)
-    positions = {}
-    if edges:
-        endpoints = world(np.asarray(edges))
-        samples = sample_edges(params, endpoints, np.fromiter(fractions.values(), dtype=float))
-        positions = dict(zip(edges, samples, strict=True))
-    # A true root on a crossing edge belongs to every incident certified slab.
-    # Constrain the shared edge position once for all incident leaves.
-    links_by_leaf = []
-    for (_, _, slab), faces in zip(leaves, leaf_tiles, strict=True):
-        links = {}
-        for tile, side in faces:
-            for a, b in segments[tile]:
-                if slab is not None:
-                    axis, lo, hi = slab
-                    for key in (a, b):
-                        positions[key][axis] = np.clip(positions[key][axis], lo, hi)
-                if not side:
-                    a, b = b, a
-                links[a] = (b, tile)
-        links_by_leaf.append(links)
-
-    return positions, links_by_leaf
+from surfaces.implicit.base import ImplicitSurface
+from surfaces.meshes import TriMesh
 
 
 def _certify_slabs(params, classify, lo, hi, samples, tolerance, accept):
@@ -198,40 +53,33 @@ def _certify_slabs(params, classify, lo, hi, samples, tolerance, accept):
     return slabs
 
 
-def make_adaptive_extractor(surface, bounds, tolerance, max_depth, sample_edges, mesh_leaves):
-    lower, upper = np.asarray(bounds, np.float32)
+def _require_queries(surface, *names):
+    """Fail before extraction if the surface does not implement a query."""
+    for name in names:
+        if getattr(type(surface), name, None) in (None, ImplicitSurface.classify_affine_subcubes):
+            raise NotImplementedError(f"{type(surface).__name__} does not implement {name}")
+
+
+def make_adaptive_extractor(surface, bounds, tolerance, max_depth, sample_edges, mesh_leaves,
+                            certify_cuts=None):
+    """Refine an octree until its leaves are certified, then mesh their contours.
+
+    Boxes and slabs certify a leaf on its own. `certify_cuts` instead judges the
+    final contour, which depends on the neighbors' face subdivisions, and returns
+    the indices of rejected leaves.
+    """
+    _require_queries(surface, "signed_value", "classify_box", "classify_subcubes")
     max_depth = index(max_depth)
-    if (lower.shape != (3,) or upper.shape != (3,) or
-            not np.isfinite([lower, upper]).all() or np.any(upper <= lower)):
-        raise ValueError("bounds must be finite increasing 3D corners")
     if not 0 <= max_depth <= 24 or not np.isfinite(tolerance) or tolerance <= 0:
         raise ValueError("max_depth must be 0..24 and tolerance finite and positive")
     root_width = 1 << max_depth
-
-    def world(nodes):
-        t = np.asarray(nodes) / root_width
-        return ((1 - t) * lower + t * upper).astype(np.float32)
-
-    point_query = _batched(lambda params, p: surface.signed_value(params, p), 1)
-    box_query = getattr(surface, "classify_box", None)
-    group_query = getattr(surface, "classify_subcubes", None)
-    classify_root = jax.jit(box_query) if box_query is not None else None
-    if group_query:
-        classify = _batched(lambda params, lo, hi, a, b: group_query(params, lo, hi, a, b), 4)
-    elif box_query:
-        classify_boxes = _batched(box_query, 2)
-
-        def classify(params, parent_lo, parent_hi, a, b):
-            signs = classify_boxes(params, a.reshape(-1, 3), b.reshape(-1, 3))
-            return signs.reshape(a.shape[:-1])
-    else:
-        classify = None
+    lower, upper, world = _lattice(bounds, root_width)
+    point_query = _point_sampler(surface)
+    classify_root = jax.jit(lambda params, lo, hi: surface.classify_box(params, lo, hi))
+    classify = _batched(lambda params, lo, hi, a, b: surface.classify_subcubes(params, lo, hi, a, b), 4)
 
     def extract(params):
-        devices = {a.device for a in jax.tree.leaves(params) if isinstance(a, jax.Array)}
-        if len(devices) > 1:
-            raise ValueError("parameters must share one device")
-        device = next(iter(devices), None)
+        device = _shared_device(params)
         leaves, unresolved = [], []
         cache = {}
 
@@ -240,15 +88,13 @@ def make_adaptive_extractor(surface, bounds, tolerance, max_depth, sample_edges,
             missing = sorted(set(keys).difference(cache))
             if missing:
                 result = point_query(params, world(np.asarray(missing)))
-                if result.shape != (len(missing),) or not np.isfinite(result).all():
-                    raise ValueError("signed_value must return a finite scalar at each point")
                 cache.update(zip(missing, result, strict=True))
             return np.array([cache[key] for key in keys])
 
         def children_to_visit(parents, width):
             half = width // 2
             children = _corners(parents, half)
-            if classify is None or not len(parents):
+            if not len(parents):
                 return children.reshape(-1, 3)
             signs = classify(params, world(parents), world(parents + width),
                              world(children), world(children + half))
@@ -262,30 +108,39 @@ def make_adaptive_extractor(surface, bounds, tolerance, max_depth, sample_edges,
                 samples = values(_corners(origins, width).reshape(-1, 3)).reshape(-1, 8)
                 crossing = (samples.min(axis=1) < 0) & (samples.max(axis=1) >= 0)
                 accept = crossing & (np.linalg.norm(hi.astype(float) - lo, axis=1) <= tolerance)
-                slabs = {}
-                if classify is not None:
-                    slabs = _certify_slabs(params, classify, lo, hi, samples, tolerance, accept)
-                leaves.extend((tuple(origins[i]), width, slabs.get(i)) for i in np.flatnonzero(accept))
+                slabs = _certify_slabs(params, classify, lo, hi, samples, tolerance, accept)
+                provisional = crossing & ~accept & (certify_cuts is not None)
+                accept |= provisional
+                leaves.extend(Leaf(tuple(origins[i]), width, slabs.get(i), bool(provisional[i]))
+                              for i in np.flatnonzero(accept))
                 pending = origins[~accept]
                 if width == 1:
+                    if len(pending):
+                        # A cell's own enclosure can exclude what its parent's could not.
+                        a, b = lo[~accept], hi[~accept]
+                        pending = pending[classify(params, a, b, a[:, None], b[:, None])[:, 0] == 0]
                     unresolved.extend((p, width) for p in pending)
                     break
                 origins = children_to_visit(pending, width)
                 width //= 2
 
-        if classify_root is None or int(classify_root(params, lower, upper)) == 0:
+        if int(classify_root(params, lower, upper)) == 0:
             visit(np.zeros((1, 3), np.int32), root_width)
 
         while True:
             positions, contours = _leaf_contours(leaves, root_width, world, values, params, sample_edges)
+            if certify_cuts is not None:
+                for i in certify_cuts(params, leaves, positions, contours, world, tolerance):
+                    contours[i] = {}
             vertices, faces, collapsed = mesh_leaves(leaves, positions, contours, world)
             refine = {(p, w) for p, w in collapsed if w > 1}
             if not refine:
                 unresolved.extend(collapsed)
                 break
-            # Exact corner contacts can collapse after shared vertices are welded.
-            # Revisit just those cells, then rebuild the affected face partition.
-            leaves = [leaf for leaf in leaves if leaf[:2] not in refine]
+            # Contours can fail their certificate, and exact corner contacts can
+            # collapse after shared vertices are welded. Revisit just those cells,
+            # then rebuild the affected face partition.
+            leaves = [leaf for leaf in leaves if leaf.cell not in refine]
             by_width = defaultdict(list)
             for p, w in sorted(refine):
                 by_width[w].append(p)

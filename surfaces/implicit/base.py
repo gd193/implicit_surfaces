@@ -133,6 +133,15 @@ class ImplicitSurface(abc.ABC):
         """
         return jax.vmap(lambda lo, hi: self.classify_box(params, lo, hi))(sub_lowers, sub_uppers)
 
+    def classify_affine_subcubes(self, params, parent_lower, parent_upper, sub_lowers, sub_uppers):
+        """
+        `classify_subcubes` with signs shared by one family of affine functions.
+
+        Optional capability. At every point of the parent box, some member of the
+        family equals f. A nonzero sign holds for every member over that sub-box.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not support affine box signs")
+
 
     @abc.abstractmethod
     def ray_step(self, params: jnp.ndarray, ray_origin: jnp.ndarray,

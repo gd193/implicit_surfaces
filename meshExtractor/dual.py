@@ -6,7 +6,8 @@ import jax.numpy as jnp
 import numpy as np
 from scipy.optimize import lsq_linear
 
-from meshExtractor._adaptive import _batched, make_adaptive_extractor
+from meshExtractor._adaptive import make_adaptive_extractor
+from meshExtractor._contours import _batched
 
 
 def _fit_vertex(points, normals, lower, upper):
@@ -84,7 +85,6 @@ def _mesh_leaves(leaves, samples, contours, world):
     cell_leaves = []
 
     for leaf, links in zip(leaves, contours, strict=True):
-        origin, width, slab = leaf
         # A second contour loop would be pinched onto the same dual vertex.
         loop = []
         if links:
@@ -97,13 +97,13 @@ def _mesh_leaves(leaves, samples, contours, world):
                     break
         ids = [indices[e] for e in loop]
         if len(loop) != len(links) or len(np.unique(points[ids], axis=0)) < 3:
-            invalid.append((origin, width))
+            invalid.append(leaf.cell)
             continue
-        lower, upper = world(np.array([origin, np.asarray(origin) + width])).astype(float)
+        lower, upper = world(np.array([leaf.origin, np.asarray(leaf.origin) + leaf.width])).astype(float)
         cell = len(vertices)
-        cell_leaves.append((origin, width))
-        if slab is not None:
-            axis, bottom, top = slab
+        cell_leaves.append(leaf.cell)
+        if leaf.slab is not None:
+            axis, bottom, top = leaf.slab
             lower[axis], upper[axis] = bottom, top
             slab_cells.add(cell)
         vertices.append(_fit_vertex(points[ids], normals[ids], lower, upper))
@@ -163,11 +163,12 @@ def _hermite_sampler(surface):
     return _batched(hermite, 2)
 
 
-def make_dual_contouring(surface, bounds, *, tolerance, max_depth=8):
+def make_certified_dual_contouring(surface, bounds, *, tolerance, max_depth=8):
     """Return extract(params) yielding an adaptive TriMesh and unresolved boxes.
 
     Hermite normals use spatial_derivative when supplied and JAX autodiff
-    of signed_value otherwise. Tolerance and bounds are in world units.
+    of signed_value otherwise. Tolerance and bounds are in world units. The
+    surface must also implement classify_box and classify_subcubes.
     """
     evaluate = _hermite_sampler(surface)
 

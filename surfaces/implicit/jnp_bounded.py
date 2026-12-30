@@ -14,7 +14,7 @@ from jnp_bounds.autobounds import taylor_bounds
 from jnp_bounds.mixed_polynomials_arithmetic import center_jet
 from jnp_bounds.runtime.ranges import value_range
 from jnp_bounds.runtime.roots import clear_radius, first_exit
-from jnp_bounds.types import Interval, MidpointRadius
+from jnp_bounds.types import Interval, MidpointRadius, MixedIntervalPolynomial
 
 from surfaces.step_policy import grow_shrink
 
@@ -131,6 +131,26 @@ class jnpboundedImplicit(ImplicitSurface):
             self._field_bounds, params, parent_lower, parent_upper, sub_lowers, sub_uppers
         )
         return _interval_sign(*bounds, self.level_set)
+
+    def classify_affine_subcubes(self, params, parent_lower, parent_upper, sub_lowers, sub_uppers):
+        """Use the tangent plane at the center, shifted by the range of the higher orders.
+
+        A degree-one enclosure is itself an affine family.
+        """
+        if self.autobounds_max_degree == 1:
+            return self.classify_subcubes(params, parent_lower, parent_upper, sub_lowers, sub_uppers)
+        center = 0.5 * (parent_lower + parent_upper)
+        parent = interval_arithmetic.from_endpoints(parent_lower, parent_upper, like=self._interval_type)
+        subs = interval_arithmetic.from_endpoints(sub_lowers.T, sub_uppers.T, like=self._interval_type)
+        enclosure = self._field_bounds(params, center, x_trust_region=parent).polynomial_enclosure
+        fixed, rows = enclosure.real_coeffs, 1 + enclosure.dim
+        slopes = interval_arithmetic.from_point(fixed[1:rows], like=self._interval_type)
+        plane = MixedIntervalPolynomial(fixed[:1], slopes, dim=enclosure.dim)
+        higher = MixedIntervalPolynomial(fixed.at[:rows].set(0), enclosure.interval_coeffs, dim=enclosure.dim)
+        shift = value_range(higher, interval_arithmetic.subtract(parent, center))
+        signs = value_range(plane, interval_arithmetic.subtract(subs, center[:, None]))
+        return _interval_sign(*interval_arithmetic.endpoints(interval_arithmetic.add(signs, shift)),
+                              self.level_set)
 
     def box_grad_bounds(self, params, lower, upper):
         """Bound the gradient function independently over the box."""

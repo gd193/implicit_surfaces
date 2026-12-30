@@ -8,7 +8,7 @@ import pytest
 
 from surfaces.implicit.lipschitz import lipschitzImplicit
 from surfaces.meshes import TriMesh
-from meshExtractor import make_dual_contouring
+from meshExtractor import make_certified_dual_contouring
 
 
 def _mesh_checks(vertices, faces, closed=False):
@@ -31,7 +31,7 @@ def test_public_closed_geometry_dynamic_parameters(shape):
         q = point - params["center"]
         return jnp.linalg.norm(q) - params["radius"] if shape == "sphere" else jnp.max(jnp.abs(q) - params["radius"])
     surface = lipschitzImplicit(1., fn=field, level_set=0., dim=3)
-    extract = make_dual_contouring(surface, ((-1., -1.2, -1.4), (1.1, 1.3, 1.2)),
+    extract = make_certified_dual_contouring(surface, ((-1., -1.2, -1.4), (1.1, 1.3, 1.2)),
                                    tolerance=.27, max_depth=5)
     retained = []
     for radius in (.41, .57):
@@ -60,7 +60,7 @@ def test_public_closed_geometry_dynamic_parameters(shape):
     (0, "analytic"), (1, "analytic"), (2, "analytic"),
     (1, "zero"), (1, "nonfinite"),
 ])
-def test_plane_winding_explicit_gradient_and_fallback(axis, normal_kind):
+def test_plane_winding_with_the_surface_gradient(axis, normal_kind):
     def field(params, point):
         return params[0] * (point[axis] - params[1])
     def gradient(params, point):
@@ -69,11 +69,10 @@ def test_plane_winding_explicit_gradient_and_fallback(axis, normal_kind):
         if normal_kind == "nonfinite":
             return jnp.full(3, jnp.nan)
         return params[0] * jnp.eye(3)[axis]
-    class Plane:
-        signed_value = staticmethod(field)
+    class Plane(lipschitzImplicit):
         spatial_derivative = staticmethod(gradient)
 
-    extract = make_dual_contouring(Plane(), ((-1., -2., -3.), (1., 2., 3.)),
+    extract = make_certified_dual_contouring(Plane(1., fn=field, level_set=0., dim=3), ((-1., -2., -3.), (1., 2., 3.)),
                                    tolerance=2., max_depth=2)
     for sign in (-1., 1.):
         mesh = extract(jnp.array([sign, .071])).mesh
@@ -87,7 +86,7 @@ def test_plane_winding_explicit_gradient_and_fallback(axis, normal_kind):
 def test_grid_corner_ties_share_indices():
     surface = lipschitzImplicit(1., fn=lambda radius, p: jnp.linalg.norm(p) - radius,
                                 level_set=0., dim=3)
-    extract = make_dual_contouring(surface, ((-1.,) * 3, (1.,) * 3),
+    extract = make_certified_dual_contouring(surface, ((-1.,) * 3, (1.,) * 3),
                                    tolerance=.22, max_depth=5)
     mesh = extract(jnp.float32(.75)).mesh
     assert len(mesh.elements)
@@ -95,15 +94,15 @@ def test_grid_corner_ties_share_indices():
 
 
 def test_two_contours_in_one_cell_require_subdivision():
-    class CornerPatches:
-        def signed_value(self, params, p):
-            return jnp.minimum(jnp.linalg.norm(p), jnp.linalg.norm(p - 1)) - .3
+    def corner_patches(params, p):
+        return jnp.minimum(jnp.linalg.norm(p), jnp.linalg.norm(p - 1)) - .3
+    surface = lipschitzImplicit(1., fn=corner_patches, level_set=0., dim=3)
 
     bounds = ((0.,) * 3, (1.,) * 3)
-    coarse = make_dual_contouring(CornerPatches(), bounds, tolerance=2., max_depth=0)(None)
+    coarse = make_certified_dual_contouring(surface, bounds, tolerance=2., max_depth=0)(None)
     assert len(coarse.mesh.elements) == 0
     np.testing.assert_array_equal(coarse.unresolved_boxes, [bounds])
-    refined = make_dual_contouring(CornerPatches(), bounds, tolerance=2., max_depth=1)(None)
+    refined = make_certified_dual_contouring(surface, bounds, tolerance=2., max_depth=1)(None)
     vertices, faces = _mesh_checks(refined.mesh.vertices, refined.mesh.elements)
     assert len(faces)
     assert np.all(np.ptp(vertices[faces], axis=1) < .5)

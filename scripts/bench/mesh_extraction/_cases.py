@@ -8,14 +8,14 @@ import warp as wp
 import warp.geometry as geometry
 
 from surfaces.meshes import TriMesh
-from meshExtractor import AdaptiveMeshResult, make_dual_contouring, make_marching_cubes
+from meshExtractor import AdaptiveMeshResult, make_certified_dual_contouring, make_certified_marching_cubes
 from surfaces.implicit.lipschitz import lipschitzImplicit
 from scripts.bench.mesh_extraction._field import _FieldEvaluator
 from scripts.bench.mesh_extraction._warp_mc import _extract_dense, _extract_sparse
 
 FIELDS = ("sphere", "torus", "neural", "gyroid")
 FIXED_MC_BACKENDS = ("warp-dense", "warp-sparse", "compact-dense")
-ADAPTIVE_BACKENDS = {"mc-adaptive": make_marching_cubes, "dual-adaptive": make_dual_contouring}
+ADAPTIVE_BACKENDS = {"mc-adaptive": make_certified_marching_cubes, "dual-adaptive": make_certified_dual_contouring}
 BACKENDS = (*ADAPTIVE_BACKENDS, *FIXED_MC_BACKENDS)
 LOWER, UPPER = (-1., -1., -1.), (1., 1., 1.)
 

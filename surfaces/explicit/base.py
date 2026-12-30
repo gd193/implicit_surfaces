@@ -3,7 +3,7 @@
 `ExplicitSurface` adds two abstract foundation primitives —
 `closest_point` and `first_hit` — and provides default reductions of the
 query methods (`signed_value`, `empty_sphere`, `ray_step`,
-`classify_box`, `box_bounds`, `normal_at`) on top of them. Concrete reps
+`classify_box`, `classify_subcubes`, `box_bounds`, `normal_at`) on top of them. Concrete reps
 (triangle mesh, point cloud, ...) only implement the two primitives plus
 any per-rep specifics.
 
@@ -15,6 +15,7 @@ from __future__ import annotations
 import abc
 from typing import Any, Tuple
 
+import jax
 import jax.numpy as jnp
 
 from surfaces.step_policy import fixed_reach
@@ -96,6 +97,11 @@ class ExplicitSurface(abc.ABC):
         sign = jnp.sign(fn_val).astype(jnp.int8)
         classified = jnp.abs(fn_val) >= half_diag
         return jnp.where(classified, sign, jnp.int8(0))
+
+    def classify_subcubes(self, params: Any, parent_lower: jnp.ndarray, parent_upper: jnp.ndarray,
+                          sub_lowers: jnp.ndarray, sub_uppers: jnp.ndarray) -> jnp.ndarray:
+        """Classify each sub-box on its own. Exact queries gain nothing from the parent."""
+        return jax.vmap(lambda lo, hi: self.classify_box(params, lo, hi))(sub_lowers, sub_uppers)
 
     def box_bounds(self, params: Any,
                    lower: jnp.ndarray, upper: jnp.ndarray
