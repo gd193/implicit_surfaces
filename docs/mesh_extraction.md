@@ -19,7 +19,7 @@ write_obj("square.obj", square)
 
 OBJ export writes segments as lines and preserves polygon winding and arity.
 It embeds 2D positions at z=0. The extraction algorithms below operate on 3D
-fields and produce triangle meshes. The [depth-8 gallery](../README.md#mesh-extraction)
+fields and produce triangle meshes. The [mesh gallery](../README.md#mesh-extraction)
 also includes a planar quadtree example that uses marching squares and dual contouring
 to produce segment meshes.
 
@@ -239,7 +239,7 @@ python scripts/extract_mesh.py --surface torus --extractor hermite-dc --max-dept
 python scripts/extract_mesh.py --surface torus --extractor curvature-dc --max-depth 6 --tolerance .1 --out curvature.obj
 ```
 
-These select Taylor degrees 1, 2 and 3 respectively. To use a custom field,
+These select Taylor degrees 1, 2 and 3 respectively. The [torus gallery](../README.md#taylor-bounds-on-a-torus) shows the results side by side. To use a custom field,
 pass a surface with the required queries to the extractor.
 
 ```python

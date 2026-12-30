@@ -99,6 +99,14 @@ Marching squares places vertices on grid edges. Dual contouring fits them to the
 | :---: | :---: | :---: |
 | [<img src="assets/example_results/meshing/marching_3d.png" width="500" alt="3D marching cubes. Sphere and tilted ring with a close-up of the triangulation.">](assets/example_results/meshing/marching_3d.pdf) | [<img src="assets/example_results/meshing/affine_3d.png" width="500" alt="Affine marching cubes on Saturn with a close-up of the adaptive triangles on the ring.">](assets/example_results/meshing/affine_3d.pdf) | [<img src="assets/example_results/meshing/dual_3d.png" width="500" alt="3D dual contouring. Sphere and tilted ring with a close-up of the triangulation.">](assets/example_results/meshing/dual_3d.pdf) |
 
-All three 3D methods mesh the same Saturn surface. The outer two use a global Lipschitz bound. Affine marching cubes uses affine arithmetic to certify oblique cuts in larger cells. The insets show the same patch of the ring.
+The three meshes above show Saturn. Marching cubes and dual contouring use a global Lipschitz bound. Affine marching cubes uses affine arithmetic to certify oblique cuts in larger cells. The plate and Saturn examples allow refinement to depth 8, giving a finest cell width of 1/128.
 
-All examples allow refinement to depth 8, giving a finest cell width of 1/128 in a domain two units across. Each figure reports the emitted elements and the cells still unresolved at the depth limit. [Reproduce the figures](examples/README.md#mesh-extraction) · [Mesh extraction guide](docs/mesh_extraction.md)
+#### Taylor bounds on a torus
+
+| Degree 1 · Affine marching cubes | Degree 2 · Hermite dual contouring | Degree 3 · Curvature-guided dual contouring |
+| :---: | :---: | :---: |
+| [<img src="assets/example_results/meshing/taylor1_3d.png" width="500" alt="Degree 1 torus with a close-up of the dense marching cubes triangles.">](assets/example_results/meshing/taylor1_3d.pdf) | [<img src="assets/example_results/meshing/taylor2_3d.png" width="500" alt="Degree 2 torus with a close-up of the Hermite dual contouring triangles.">](assets/example_results/meshing/taylor2_3d.pdf) | [<img src="assets/example_results/meshing/taylor3_3d.png" width="500" alt="Degree 3 torus with a close-up of the curvature-guided triangulation.">](assets/example_results/meshing/taylor3_3d.pdf) |
+
+All three methods mesh the same polynomial torus at depth limit 6 and distance tolerance 0.1. The insets show the same patch. Each run finished with zero unresolved cells. Both the extraction algorithm and the Taylor degree change across the row.
+
+[Reproduce the figures](examples/README.md#mesh-extraction) · [Mesh extraction guide](docs/mesh_extraction.md)

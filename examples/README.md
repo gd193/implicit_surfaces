@@ -41,9 +41,19 @@ For the matching 36-frame neural orbit, see the [checkpoint and orbit command](.
 
 ## Mesh extraction
 
-Run `python -m examples.meshing` to regenerate the five [depth-8 figures](../README.md#mesh-extraction) as PNG previews and full-size PDFs. The planar example prunes a quadtree with a Lipschitz bound and extracts the outer plate and circular cutout as indexed line segments. The enlarged view shows the emitted vertices.
+Run `python -m examples.meshing` to regenerate all eight [gallery figures](../README.md#mesh-extraction) as PNG previews and full-size PDFs. Use `--scene plate`, `--scene saturn` or `--scene torus` to render one row. Each figure reports the element count and the cells still unresolved at the depth limit.
 
-The three 3D meshes use the same Saturn geometry and a distance tolerance equal to the finest cell diagonal (√3/128, rounded up). Marching cubes and dual contouring use the global Lipschitz bound. [Affine marching cubes](../docs/mesh_extraction.md#certified-affine-marching-cubes) uses `affineImplicit` with `affine_full` arithmetic and two registered rules for the square root and smooth blend. The insets show triangle edges at the same magnification.
+**Plate.** The planar example prunes a depth-8 quadtree with a Lipschitz bound and extracts the outer plate and circular cutout as indexed line segments. The enlarged view shows the emitted vertices.
+
+**Saturn.** All three meshes use depth limit 8 and a distance tolerance equal to the finest cell diagonal (√3/128, rounded up). Marching cubes and dual contouring use the global Lipschitz bound. [Affine marching cubes](../docs/mesh_extraction.md#certified-affine-marching-cubes) uses `affineImplicit` with `affine_full` arithmetic and two registered rules for the square root and smooth blend.
+
+**Taylor bounds on a torus.** Run `python -m examples.meshing --scene torus` with `jnp_bounds` installed. The [three CLI examples](../docs/mesh_extraction.md#verified-hermite-dual-contouring) use the same polynomial field, major radius 0.65, minor radius 0.25, domain [−1.5, 1.5]³, depth limit 6 and tolerance 0.1. The insets show the same patch at the same magnification.
+
+| Taylor degree | Extractor | How the bounds are used |
+| --- | --- | --- |
+| 1 | `affine-mc` | Certify oblique cuts with the degree-one affine enclosure. |
+| 2 | `hermite-dc` | Fit vertices with gradients and check triangles with quadratic enclosures. |
+| 3 | `curvature-dc` | Guide refinement and diagonal selection with the Hessian and check triangles with cubic enclosures. |
 
 ## Primitive solution data
 

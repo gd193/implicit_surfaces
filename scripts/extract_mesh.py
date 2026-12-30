@@ -34,13 +34,6 @@ def _sphere_field(params, point):
     return (p**2).sum() - params["radius"]**2
 
 
-def _torus_field(params, point):
-    p = point - params["center"]
-    radial = p[0]**2 + p[1]**2
-    major2 = params["major"]**2
-    return (radial + p[2]**2 + major2 - params["minor"]**2)**2 - 4 * major2 * radial
-
-
 def parse_args():
     p = argparse.ArgumentParser(
         description="Extract a sphere or torus. Taylor methods (affine-mc, hermite-dc, curvature-dc) "
@@ -95,9 +88,10 @@ def main():
     bounds = ((-b, -b, -b), (b, b, b))
     t0 = time.time()
     if degree is not None:
+        from examples.geometry import polynomial_torus
         from surfaces.implicit.jnp_bounded import jnpboundedImplicit
         # Smooth polynomial defining functions avoid SDF singularities on the axes.
-        field = _sphere_field if args.surface == "sphere" else _torus_field
+        field = _sphere_field if args.surface == "sphere" else polynomial_torus
         surface = jnpboundedImplicit(degree, fn=field, dim=3, level_set=0., interval_representation="endpoints")
         print(f"Taylor degree {degree}, polynomial {args.surface}, FP32")
     else:

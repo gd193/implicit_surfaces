@@ -1,12 +1,18 @@
 """Surface factories shared by the example programs."""
 from pathlib import Path
 
-import numpy as np
-import jax
 import jax.numpy as jnp
+import numpy as np
 
 from surfaces.implicit.lipschitz import lipschitzImplicit, sdfImplicit
-from surfaces.implicit.primitives import bbox_sdf, capsule_sdf, smooth_union, sphere_sdf, star2d_sdf, torus_sdf
+from surfaces.implicit.primitives import (
+    bbox_sdf,
+    capsule_sdf,
+    smooth_union,
+    sphere_sdf,
+    star2d_sdf,
+    torus_sdf,
+)
 from utils.factories import resolve
 
 
@@ -86,6 +92,14 @@ def primitive(name, dim, scale):
 
 def torus(major=.6, minor=.3):
     return sdfImplicit(fn=torus_sdf, dim=3), dict(center=jnp.zeros(3), major=major, minor=minor)
+
+
+def polynomial_torus(params, point):
+    """Smooth defining function for a ring torus, suitable for Taylor bounds."""
+    p = point - params["center"]
+    radial = p[0]**2 + p[1]**2
+    major2 = params["major"]**2
+    return (radial + p[2]**2 + major2 - params["minor"]**2)**2 - 4 * major2 * radial
 
 
 class BoxWithoutObstacle:
